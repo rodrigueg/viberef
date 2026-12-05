@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import access, bibtex, db, security, storage
+from . import access, bibtex, db, lookup, security, storage
 from .i18n import current_lang, pick_lang, t
 from .config import settings
 
@@ -546,35 +546,45 @@ def do_import(conn, user, text: str, tags: List[str], skip_duplicates: bool) -> 
     return import_entries(conn, user, entries, tags, skip_duplicates)
 
 
-@app.post("/api/refs/doi")
-def import_doi(body: DoiIn, user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_conn)):
+class IdentifierIn(BaseModel):
+    id: str
+    tags: List[str] = Field(default_factory=list)
+
+
+ID_FIELDS = {"arxiv": "eprint", "pmid": "pmid", "isbn": "isbn"}
+
+
+@app.post("/api/refs/identifier")
+def import_identifier(body: IdentifierIn, user: sqlite3.Row = Depends(current_user),
+                      conn: sqlite3.Connection = Depends(db.get_conn)):
+    """Add a reference from a DOI, an arXiv identifier, a PubMed ID or an ISBN (looked up online)."""
     if not settings.doi_lookup:
         raise error(403, "doi_disabled")
     try:
-        doi = bibtex.normalize_doi(body.doi)
-    except bibtex.BibTeXError as exc:
-        raise error(400, "raw", text=str(exc))
-    req = urllib.request.Request("https://doi.org/" + urllib.request.quote(doi, safe="/:;()._-"),
-                                 headers={"Accept": "application/x-bibtex; charset=utf-8",
-                                          "User-Agent": "VibeRef/1.0 (self-hosted reference manager)"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            text = resp.read(2_000_000).decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        raise error(404, "doi_not_found") if exc.code == 404 else error(502, "doi_http", code=exc.code)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise error(502, "doi_unreachable", err=exc)
-    try:
-        entries = bibtex.parse(text)
-    except bibtex.BibTeXError as exc:
-        raise error(502, "doi_unreadable", err=exc)
-    if not entries:
-        raise error(502, "doi_no_bibtex")
-    entry = entries[0]
-    entry["fields"].setdefault("doi", doi)
+        kind, value = lookup.detect(body.id)
+        # already in the library (same arXiv id / PMID / ISBN)? the DOI check is done by import_entries
+        if kind in ID_FIELDS:
+            dup = conn.execute(
+                f"""SELECT r.id, r.citekey FROM refs r
+                     WHERE lower(replace(json_extract(r.fields, '$.{ID_FIELDS[kind]}'), '-', '')) = lower(:v)
+                       AND {access.visible_refs_sql(user)}""", {"v": value, "uid": user["id"]}).fetchone()
+            if dup:
+                return {"created": [], "errors": [], "kind": kind,
+                        "skipped": [{"key": value, "reason": t("duplicate_id", key=dup["citekey"]), "id": dup["id"], "citekey": dup["citekey"]}]}
+        entry = lookup.fetch(kind, value)
+    except lookup.LookupError_ as exc:
+        raise error(exc.status, exc.message_key, **exc.kwargs)
     # key like JabRef: first author's last name + year (Dupont2020), then Dupont2020a, b… if taken
-    entry["key"] = bibtex.generate_key(entry["fields"]) or re.sub(r"[^\w:.-]", "", entry["key"]) or "ref"
-    return import_entries(conn, user, [entry], normalize_tags(body.tags), skip_duplicates=True)
+    entry["key"] = bibtex.generate_key(entry["fields"]) or re.sub(r"[^\w:.-]", "", entry.get("key") or "") or "ref"
+    result = import_entries(conn, user, [entry], normalize_tags(body.tags), skip_duplicates=True)
+    result["kind"] = kind
+    return result
+
+
+@app.post("/api/refs/doi")
+def import_doi(body: DoiIn, user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_conn)):
+    """Kept for scripts: same as /api/refs/identifier."""
+    return import_identifier(IdentifierIn(id=body.doi, tags=body.tags), user, conn)
 
 
 @app.put("/api/refs/{ref_id}/bibtex")

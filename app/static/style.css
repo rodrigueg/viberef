@@ -621,3 +621,4 @@ body.resizing { cursor: col-resize; user-select: none; }
   .tag-side { position: static; width: auto !important; max-width: none !important; max-height: none; margin-bottom: 20px; }
   .side-splitter { display: none; }
 }
+.id-examples { margin: 6px 0 10px; }

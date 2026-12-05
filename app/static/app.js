@@ -1143,21 +1143,23 @@ function viewAdd() {
   el('h3', {}, t('paste_bib')), area, pasteTags.node, dupField('dup-paste'),
   el('div', { class: 'form-actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('add'))));
 
-  const doi = el('input', { placeholder: t('doi_ph'), required: true });
+  const doi = el('input', { placeholder: t('id_ph'), required: true });
   const doiForm = el('form', { class: 'card add-card', onsubmit: (e) => {
     e.preventDefault();
     submitting(doiForm, async (btn) => {
       btn.textContent = t('searching');
-      showResult(await api('POST', '/api/refs/doi', { doi: doi.value, tags: doiTags.values() }));
+      showResult(await api('POST', '/api/refs/identifier', { id: doi.value, tags: doiTags.values() }));
       doi.value = '';
     });
   } },
-  el('h3', {}, t('by_doi')), el('p', { class: 'muted small' }, t('doi_hint')),
-  doi, doiTags.node,
+  el('h3', {}, t('by_id')), el('p', { class: 'muted small' }, t('id_hint')),
+  doi,
+  el('p', { class: 'hint id-examples' }, t('id_examples')),
+  doiTags.node,
   el('div', { class: 'form-actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('add'))));
 
   mount(el('h1', { class: 'page-title' }, t('add_title')),
-    // 2 x 2 grid: .bib file | DOI, PDFs | pasted BibTeX (cards of a row have the same height)
+    // 2 x 2 grid: .bib file | identifier (DOI, arXiv, PMID, ISBN), PDFs | pasted BibTeX (cards of a row have the same height)
     el('div', { class: 'add-grid' }, fileForm, state.config.doi_lookup ? doiForm : null, pdfBatchCard(), pasteForm),
     result);
 }

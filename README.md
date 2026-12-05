@@ -36,7 +36,7 @@ To change the settings: `cp .env.example .env`, edit `.env`, then run `docker co
 | `VIBEREF_ADMIN_PASSWORD` | *(empty)* | only used when no active administrator exists. Empty = random password printed in the logs |
 | `VIBEREF_ALLOW_REGISTRATION` | `false` | `true` = anybody can create an account from the login page |
 | `VIBEREF_MAX_PDF_MB` | `250` | maximum size of a PDF |
-| `VIBEREF_DOI_LOOKUP` | `true` | add references by DOI through doi.org |
+| `VIBEREF_DOI_LOOKUP` | `true` | add references by identifier, looked up online: DOI (doi.org), arXiv (arXiv API), PubMed ID (NCBI E-utilities), ISBN (Open Library, then Google Books) |
 | `VIBEREF_SECURE_COOKIES` | `false` | set to `true` behind an HTTPS reverse proxy |
 
 ## Files on the Pi
@@ -93,7 +93,7 @@ At start, VibeRef renames `biblio.sqlite` to `viberef.sqlite`, and moves the old
 
 ## Features
 
-- **Add references**: import a `.bib` file (JabRef, Zotero, Mendeley…), paste BibTeX, or give a DOI. The tags you type are applied to the whole batch. Duplicates (same DOI) are skipped, and a key that is already used gets a letter like in JabRef (`Dupont2020a`, `Dupont2020b`…). With a DOI, the key is built like JabRef's default pattern: last name of the first author + year (`Dupont2020`, accents removed).
+- **Add references**: import a `.bib` file (JabRef, Zotero, Mendeley…), paste BibTeX, or give an **identifier**: a DOI, an arXiv id (`1706.03762`, `arXiv:1706.03762v5`, `hep-th/9901001`), a PubMed ID (`PMID 31452104`) or an ISBN (`978-0-262-03561-3`) — plain or as a URL (doi.org, arxiv.org, pubmed). The kind is recognised automatically. arXiv papers get `eprint`, `archivePrefix` and `primaryClass` (`@misc` for a preprint, `@article` when arXiv gives a journal reference); a PMID with a DOI is completed through doi.org and keeps its `pmid`; an ISBN gives a `@book`. The tags you type are applied to the whole batch. Duplicates (same DOI, or same arXiv id / PMID / ISBN for an identifier) are skipped, and a key that is already used gets a letter like in JabRef (`Dupont2020a`, `Dupont2020b`…). With an identifier, the key is built like JabRef's default pattern: last name of the first author + year (`Dupont2020`, accents removed).
 - **Import PDFs** (on the *Add* page): drop or choose several PDFs at once; each one is attached to the reference whose BibTeX key is the file name (`Dupont2020.pdf` → `Dupont2020`, case ignored; the file-name form of keys with special characters is accepted too, e.g. `Smith_2020_a.pdf` → `Smith:2020/a`). A preview shows the match and status of each file before sending; references that already have a PDF are skipped unless "replace existing PDFs" is ticked.
 - **List**:
   - columns Read, PDF, **Link**, Year, Authors, Title, Tags, Key, **Added by** and date added. The link opens the DOI, or the `url` field when there is no DOI;

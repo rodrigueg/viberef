@@ -452,3 +452,88 @@ def test_jabref_keys():
     bib = "\n".join("@misc{Same2030, title={T%d}}" % i for i in range(3))
     keys = [c["citekey"] for c in admin.post("/api/refs/import-text", json={"bibtex": bib}, headers=H).json()["created"]]
     assert keys == ["Same2030", "Same2030a", "Same2030b"]
+
+
+def test_identifier_detection():
+    from biblio.lookup import detect, LookupError_
+    cases = {
+        "10.1371/journal.pntd.0001234": ("doi", "10.1371/journal.pntd.0001234"),
+        "https://doi.org/10.1000/ABC": ("doi", "10.1000/ABC"),
+        "doi:10.1000/x": ("doi", "10.1000/x"),
+        "1706.03762": ("arxiv", "1706.03762"),
+        "arXiv:1706.03762v5": ("arxiv", "1706.03762"),
+        "https://arxiv.org/abs/2301.01234v2": ("arxiv", "2301.01234"),
+        "https://arxiv.org/pdf/2301.01234.pdf": ("arxiv", "2301.01234"),
+        "hep-th/9901001": ("arxiv", "hep-th/9901001"),
+        "10.48550/arXiv.1706.03762": ("arxiv", "1706.03762"),
+        "PMID: 31452104": ("pmid", "31452104"),
+        "https://pubmed.ncbi.nlm.nih.gov/31452104/": ("pmid", "31452104"),
+        "31452104": ("pmid", "31452104"),
+        "978-0-262-03561-3": ("isbn", "9780262035613"),
+        "ISBN 0-262-03561-8": ("isbn", "0262035618"),
+        "0-8044-2957-X": ("isbn", "080442957X"),
+    }
+    for text, expected in cases.items():
+        assert detect(text) == expected, text
+    for bad in ("", "hello", "978-0-262-03561-4", "1234567890123"):
+        try:
+            detect(bad)
+            raise AssertionError(bad)
+        except LookupError_:
+            pass
+
+
+def test_identifier_import(monkeypatch):
+    import io
+    import json as js
+    import urllib.request
+    from biblio import lookup
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    arxiv_xml = """<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+      <entry><id>http://arxiv.org/abs/1706.03762v7</id><published>2017-06-12T17:57:34Z</published>
+      <title>Attention Is All
+        You Need</title><summary>We propose 100% attention &amp; more.</summary>
+      <author><name>Ashish Vaswani</name></author><author><name>Noam Shazeer</name></author>
+      <arxiv:primary_category term="cs.CL"/></entry></feed>"""
+    pubmed = {"result": {"uids": ["111"], "111": {"title": "Leptospirosis in islands.", "authors": [
+        {"name": "Dupont JM", "authtype": "Author"}, {"name": "Martin A", "authtype": "Author"}],
+        "fulljournalname": "PLoS Neglected Tropical Diseases", "pubdate": "2019 Aug 5", "volume": "13",
+        "issue": "8", "pages": "e0007-e0009", "articleids": [{"idtype": "pubmed", "value": "111"}]}}}
+    openlib = {"ISBN:9780262035613": {"title": "Deep Learning", "authors": [{"name": "Ian Goodfellow"}, {"name": "Yoshua Bengio"}],
+                                      "publishers": [{"name": "MIT Press"}], "publish_date": "2016", "number_of_pages": 775}}
+
+    def fake(req, timeout=0):
+        url = req.full_url
+        if "arxiv.org" in url:
+            return Resp(arxiv_xml.encode())
+        if "eutils" in url:
+            return Resp(js.dumps(pubmed).encode())
+        if "openlibrary" in url:
+            return Resp(js.dumps(openlib).encode())
+        raise AssertionError(url)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    admin = client("admin", "admin-password")
+    r = admin.post("/api/refs/identifier", json={"id": "arXiv:1706.03762v7", "tags": ["to-read"]}, headers=H).json()
+    assert r["kind"] == "arxiv" and r["created"][0]["citekey"] == "Vaswani2017"
+    bib = admin.get(f"/api/refs/{r['created'][0]['id']}").json()["bibtex"]
+    assert "eprint" in bib and "1706.03762" in bib and "Attention Is All You Need" in bib and r"100\% attention \&" in bib
+    # same arXiv id again: skipped
+    r = admin.post("/api/refs/identifier", json={"id": "https://arxiv.org/abs/1706.03762"}, headers=H).json()
+    assert not r["created"] and r["skipped"][0]["citekey"] == "Vaswani2017"
+
+    r = admin.post("/api/refs/identifier", json={"id": "PMID 111"}, headers=H).json()
+    ref = admin.get(f"/api/refs/{r['created'][0]['id']}").json()
+    assert ref["citekey"] == "Dupont2019" and "Dupont, J. M. and Martin, A." in ref["bibtex"] and "e0007--e0009" in ref["bibtex"]
+
+    r = admin.post("/api/refs/identifier", json={"id": "978-0-262-03561-3"}, headers=H).json()
+    ref = admin.get(f"/api/refs/{r['created'][0]['id']}").json()
+    assert ref["citekey"] == "Goodfellow2016" and ref["type"] == "book" and "MIT Press" in ref["bibtex"]
+    assert admin.post("/api/refs/identifier", json={"id": "nonsense"}, headers=H).status_code == 400

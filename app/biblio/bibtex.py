@@ -204,10 +204,3 @@ def summary(fields: Dict[str, str]) -> Dict[str, str]:
         "doi": doi,
     }
 
-
-def normalize_doi(doi: str) -> str:
-    doi = (doi or "").strip()
-    doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:\s*)", "", doi, flags=re.IGNORECASE)
-    if not re.match(r"^10\.\d{4,9}/\S+$", doi):
-        raise BibTeXError("doi_invalid")
-    return doi
