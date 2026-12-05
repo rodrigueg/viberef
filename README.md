@@ -60,6 +60,16 @@ viberef/
 
 To put the references somewhere else (a NAS share, for example), set `VIBEREF_REFERENCES_PATH=/mnt/nas/viberef/references` in `.env`; that folder must be writable by `PUID:PGID` too.
 
+**Code changes**: `docker-compose.yml` also mounts `./app` into the container (read-only), so the running app uses the code of this folder, not a copy frozen in the image:
+
+| what changed | what to do |
+|---|---|
+| `app/static/` (CSS, JS, translations) | reload the page (the CSS / JS addresses change with their content, no cache problem) |
+| `app/biblio/` (Python) | `docker compose restart viberef` (a few seconds) |
+| `app/requirements.txt` or `Dockerfile` | `docker compose up -d --build` |
+
+The files of `app/` must be readable by `PUID:PGID` (they are when you cloned the repository with that user).
+
 **Backup**: stop the app (`docker compose stop`), copy `data/` and `references/`, then start it again (`docker compose start`). To back up without stopping:
 
 ```bash
@@ -91,7 +101,7 @@ At start, VibeRef renames `biblio.sqlite` to `viberef.sqlite`, and moves the old
   - **Per page** (10, 25, 50, 100 or 200), below the table;
   - these two settings are kept per browser;
   - full-text search, which also covers the name of the person who added the reference;
-  - filter on one or several tags (*at least one* or *all*), plus "untagged", "with PDF" and "unread only";
+  - a **tag column** on the left (like the groups panel of JabRef): one line per tag with its number of references; click to filter on one or several tags (*at least one* or *all*), plus "untagged", "with PDF" / "without PDF" and "read" / "unread". Its default width fits the longest tag; drag the bar between the column and the table to resize it (remembered by the browser), double-click the bar to fit the longest tag again. On a narrow screen the column goes above the table;
   - sort by clicking the column headers.
 - **Read / unread**: one checkbox per reference, **personal to each account**: what you tick is only visible to you. It can be ticked in the list, on the reference page, or for a batch.
 - **Batch actions**: check references (the header box checks every reference displayed, on all pages), then tag, untag, mark read or unread, export or delete them at once. Deleting only affects the references you added (all of them for an admin), and also removes their PDFs.

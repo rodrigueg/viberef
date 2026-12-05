@@ -36,6 +36,7 @@ function fill(node, ...children) {
 }
 
 function mount(...nodes) {
+  $('#view').classList.remove('view-wide');
   fill($('#view'), nodes);
   window.scrollTo(0, 0);
 }
@@ -344,7 +345,7 @@ const state = {
   me: null,
   config: null,
   refs: null,        // cached list
-  filter: { q: '', tags: [], mode: 'any', untagged: false, pdfOnly: false, unreadOnly: false, sort: 'added', dir: -1, page: 0 },
+  filter: { q: '', tags: [], mode: 'any', untagged: false, pdfOnly: false, noPdf: false, readOnly: false, unreadOnly: false, sort: 'added', dir: -1, page: 0 },
   selected: new Set(),
 };
 
@@ -508,7 +509,9 @@ function filteredRefs() {
   const words = q ? q.split(/\s+/) : [];
   let list = state.refs.filter((r) => {
     if (f.pdfOnly && !r.has_pdf) return false;
+    if (f.noPdf && r.has_pdf) return false;
     if (f.unreadOnly && r.read) return false;
+    if (f.readOnly && !r.read) return false;
     if (f.untagged) { if (r.tags.length) return false; }
     else if (f.tags.length) {
       if (f.mode === 'all' ? !f.tags.every((x) => r.tags.includes(x)) : !f.tags.some((x) => r.tags.includes(x))) return false;
@@ -541,7 +544,9 @@ async function viewList() {
   const f = state.filter;
   const search = el('input', { type: 'search', class: 'search', placeholder: t('search_ph'), value: f.q,
     oninput: debounce(() => { f.q = search.value; f.page = 0; render(); }, 150) });
-  const tagBar = el('div', { class: 'tagbar' });
+  const tagBar = el('aside', { class: 'tag-side' });
+  const tagFilter = el('input', { type: 'search', class: 'search small-search tag-side-search', placeholder: t('filter_tags'),
+    oninput: () => renderTagBar() });
   const toolbar = el('div', { class: 'list-toolbar' });
   const selectionBar = el('div', { class: 'selection-bar', hidden: true });
   const tableWrap = el('div', { class: 'table-wrap' });
@@ -560,21 +565,36 @@ async function viewList() {
     render();
   }
 
+  /** Left column: one line per tag (filter), then the other filters */
   function renderTagBar() {
     const tags = allTags();
     f.tags = f.tags.filter((x) => tags.some((y) => y.name === x));
     const untaggedCount = state.refs.filter((r) => !r.tags.length).length;
+    const q = tagFilter.value.trim().toLowerCase();
+    const shown = q ? tags.filter((x) => x.name.includes(q)) : tags;
+    const row = (label, count, active, onclick, hue, extraClass = '') => el('button', {
+      type: 'button', class: 'side-tag' + (active ? ' active' : '') + extraClass, title: label, onclick,
+      style: hue === undefined ? null : `--h:${hue}` },
+    hue === undefined ? null : el('span', { class: 'side-dot' }), el('span', { class: 'side-name' }, label), el('span', { class: 'side-count' }, count));
+    const nothing = !f.tags.length && !f.untagged;
     fill(tagBar,
-      el('span', { class: 'tagbar-label' }, t('tags')),
-      tags.length ? tags.map((x) => tagChip(x.name, { count: x.count, active: f.tags.includes(x.name), onclick: () => toggleTag(x.name) }))
-        : el('span', { class: 'muted' }, t('no_tags_yet')),
-      untaggedCount ? el('button', { type: 'button', class: 'chip-plain' + (f.untagged ? ' active' : ''),
-        onclick: () => { f.untagged = !f.untagged; if (f.untagged) f.tags = []; f.page = 0; render(); } },
-      t('untagged_n', { n: untaggedCount })) : null,
-      f.tags.length > 1 ? el('span', { class: 'seg' },
+      el('div', { class: 'side-head' }, el('span', { class: 'tagbar-label' }, t('tags')),
+        nothing ? null : el('button', { type: 'button', class: 'link small', onclick: () => { f.tags = []; f.untagged = false; f.page = 0; render(); } }, t('clear'))),
+      tags.length > 12 ? tagFilter : null,
+      el('div', { class: 'side-list' },
+        row(t('all_refs'), state.refs.length, nothing, () => { f.tags = []; f.untagged = false; f.page = 0; render(); }, undefined, ' side-all'),
+        shown.map((x) => row(x.name, x.count, f.tags.includes(x.name), () => toggleTag(x.name), tagHue(x.name))),
+        !tags.length ? el('p', { class: 'muted small' }, t('no_tags_yet')) : null,
+        untaggedCount ? row(t('untagged'), untaggedCount, f.untagged,
+          () => { f.untagged = !f.untagged; if (f.untagged) f.tags = []; f.page = 0; render(); }, undefined, ' side-untagged') : null),
+      f.tags.length > 1 ? el('div', { class: 'side-mode' }, el('span', { class: 'seg' },
         el('button', { type: 'button', class: f.mode === 'any' ? 'active' : '', onclick: () => { f.mode = 'any'; render(); } }, t('match_any')),
-        el('button', { type: 'button', class: f.mode === 'all' ? 'active' : '', onclick: () => { f.mode = 'all'; render(); } }, t('match_all'))) : null,
-      (f.tags.length || f.untagged) ? el('button', { type: 'button', class: 'link', onclick: () => { f.tags = []; f.untagged = false; render(); } }, t('clear')) : null);
+        el('button', { type: 'button', class: f.mode === 'all' ? 'active' : '', onclick: () => { f.mode = 'all'; render(); } }, t('match_all')))) : null,
+      el('div', { class: 'side-head side-head-2' }, el('span', { class: 'tagbar-label' }, t('filters'))),
+      el('div', { class: 'side-filters' },
+        checkbox(t('with_pdf'), 'pdfOnly', 'noPdf'), checkbox(t('without_pdf'), 'noPdf', 'pdfOnly'),
+        el('div', { class: 'side-sep' }),
+        checkbox(t('read_only'), 'readOnly', 'unreadOnly'), checkbox(t('unread_only'), 'unreadOnly', 'readOnly')));
   }
 
   async function exportIds(ids, btn) {
@@ -587,9 +607,10 @@ async function viewList() {
     if (btn) btn.disabled = false;
   }
 
-  function checkbox(label, key) {
+  /** opposite: the filter that cannot be on at the same time (with / without PDF, read / unread) */
+  function checkbox(label, key, opposite) {
     return el('label', { class: 'check-inline' }, el('input', { type: 'checkbox', checked: f[key],
-      onchange: (e) => { f[key] = e.target.checked; f.page = 0; render(); } }), label);
+      onchange: (e) => { f[key] = e.target.checked; if (f[key] && opposite) f[opposite] = false; f.page = 0; render(); } }), label);
   }
 
   function renderToolbar(list) {
@@ -600,8 +621,6 @@ async function viewList() {
       title: t('export_all_title'), onclick: () => exportIds(all, exportAll) }, t('export_bib_n', { n: all.length }));
     fill(toolbar,
       el('div', { class: 'count' }, t('refs_count', { shown: list.length, n: state.refs.length })),
-      checkbox(t('with_pdf'), 'pdfOnly'),
-      checkbox(t('unread_only'), 'unreadOnly'),
       el('div', { class: 'spacer' }),
       columnsMenu(),
       el('button', { type: 'button', class: 'btn', disabled: !all.length, onclick: () => bulkTagDialog(all) }, t('tag_display', { n: all.length })),
@@ -743,15 +762,62 @@ async function viewList() {
     renderTable(list);
   }
 
-  mount(
-    el('div', { class: 'list-head' },
-      search,
-      el('a', { class: 'btn', href: '#/add' }, t('add_btn')),
-      el('button', { type: 'button', class: 'btn btn-ghost', title: t('reload'), 'aria-label': t('reload'),
-        onclick: async () => { try { await loadRefs(true); render(); } catch (e) { fail(e); } } }, '↻')),
-    tagBar, toolbar, selectionBar, tableWrap, pager);
+  mount(el('div', { class: 'list-layout' },
+    tagBar,
+    sideSplitter(tagBar),
+    el('div', { class: 'list-main' },
+      el('div', { class: 'list-head' },
+        search,
+        el('a', { class: 'btn', href: '#/add' }, t('add_btn')),
+        el('button', { type: 'button', class: 'btn btn-ghost', title: t('reload'), 'aria-label': t('reload'),
+          onclick: async () => { try { await loadRefs(true); render(); } catch (e) { fail(e); } } }, '↻')),
+      toolbar, selectionBar, tableWrap, pager)));
+  $('#view').classList.add('view-wide');
   render();
   if (!f.q) search.focus();
+}
+
+/** Bar between the tag column and the table: drag to resize (remembered), double-click = width of the longest tag. */
+const SIDE_MIN = 140;
+const SIDE_MAX = 520;
+
+function sideSplitter(side) {
+  const saved = parseInt(localStorage.getItem('viberef-side-width') || '', 10);
+  if (saved) side.style.width = Math.min(SIDE_MAX, Math.max(SIDE_MIN, saved)) + 'px';
+  const bar = el('div', { class: 'side-splitter', role: 'separator', 'aria-orientation': 'vertical', tabindex: 0,
+    title: t('splitter_title'), 'aria-label': t('splitter_title') });
+  const setWidth = (w) => {
+    w = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, w)));
+    side.style.width = w + 'px';
+    try { localStorage.setItem('viberef-side-width', String(w)); } catch (e) { /* ignore */ }
+  };
+  bar.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = side.getBoundingClientRect().width;
+    document.body.classList.add('resizing');
+    const move = (ev) => setWidth(startW + ev.clientX - startX);
+    const up = () => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      bar.removeEventListener('pointercancel', up);
+      document.body.classList.remove('resizing');
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+    bar.addEventListener('pointercancel', up);
+  });
+  bar.addEventListener('dblclick', () => {
+    side.style.width = '';
+    try { localStorage.removeItem('viberef-side-width'); } catch (e) { /* ignore */ }
+  });
+  bar.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    setWidth(side.getBoundingClientRect().width + (e.key === 'ArrowRight' ? 20 : -20));
+  });
+  return bar;
 }
 
 function bulkTagDialog(ids) {

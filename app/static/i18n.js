@@ -24,9 +24,9 @@ const I18N = {
     create_account: 'Create an account', have_account: 'I already have an account',
     // list
     search_ph: 'Search (title, author, year, key, DOI, tag…)', add_btn: '+ Add', reload: 'Reload', tags: 'Tags',
-    no_tags_yet: 'no tags yet', untagged_n: 'untagged ({n})', match_any: 'at least one', match_all: 'all', clear: 'clear',
+    no_tags_yet: 'no tags yet', match_any: 'at least one', match_all: 'all', clear: 'clear',
     refs_count: { one: '{shown} / {n} reference', other: '{shown} / {n} references' },
-    with_pdf: 'with PDF', unread_only: 'unread only', columns: 'Columns', per_page: 'Per page',
+    with_pdf: 'with PDF', unread_only: 'unread', columns: 'Columns', per_page: 'Per page',
     tag_display: 'Tag displayed ({n})', export_bib_n: 'Export .bib ({n})', export_all_title: 'Export every reference shown (filters applied)',
     checked_n: { one: '{n} checked', other: '{n} checked' }, tag_untag: 'Tag / untag', export_bib: 'Export .bib',
     mark_read: 'Mark read', mark_unread: 'Mark unread', delete_ellipsis: 'Delete…', delete_n_ellipsis: 'Delete ({n})…',
@@ -116,6 +116,8 @@ const I18N = {
     col_references: 'References', col_accounts_access: 'Accounts / groups with access', no_tag_admin: 'No tag.',
 
     // collaboration: discussion
+    filter_tags: 'Filter tags', all_refs: 'All', untagged: 'Untagged', filters: 'Filters', without_pdf: 'without PDF', read_only: 'read',
+    splitter_title: 'Drag to resize · double-click: fit the longest tag',
     nav_manage: 'My tags', just_now: 'just now', deleted_user: 'deleted account', edited_mark: 'edited',
     discussion: 'Discussion', discussion_empty: 'No comment yet. Start the discussion, or keep a personal note.',
     discussion_count: { one: '{n} comment · {notes} personal note(s)', other: '{n} comments · {notes} personal note(s)' },
@@ -167,7 +169,7 @@ const I18N = {
     register_hint: "Au moins {n} caractères. Vous ne verrez que vos propres références tant qu'un administrateur ne vous a pas donné accès à des tags.",
     create_account: 'Créer un compte', have_account: "J'ai déjà un compte",
     search_ph: 'Rechercher (titre, auteur, année, clé, DOI, tag…)', add_btn: '+ Ajouter', reload: 'Recharger', tags: 'Tags',
-    no_tags_yet: 'aucun tag pour le moment', untagged_n: 'sans tag ({n})', match_any: 'au moins un', match_all: 'tous', clear: 'effacer',
+    no_tags_yet: 'aucun tag pour le moment', match_any: 'au moins un', match_all: 'tous', clear: 'effacer',
     refs_count: { one: '{shown} / {n} référence', other: '{shown} / {n} références' },
     with_pdf: 'avec PDF', unread_only: 'non lues', columns: 'Colonnes', per_page: 'Par page',
     tag_display: "Tagger l'affichage ({n})", export_bib_n: 'Exporter .bib ({n})', export_all_title: 'Exporter toutes les références affichées (filtres appliqués)',
@@ -253,6 +255,8 @@ const I18N = {
     tag_deleted: 'Tag supprimé', tags_n: 'Tags ({n})', tags_stats: '{total} référence(s) au total, dont {untagged} sans tag (visibles seulement par leur auteur et les administrateurs).',
     col_references: 'Références', col_accounts_access: 'Comptes / groupes ayant accès', no_tag_admin: 'Aucun tag.',
     // collaboration : discussion
+    filter_tags: 'Filtrer les tags', all_refs: 'Toutes', untagged: 'Sans tag', filters: 'Filtres', without_pdf: 'sans PDF', read_only: 'lues',
+    splitter_title: 'Glisser pour ajuster · double-clic : largeur du tag le plus long',
     nav_manage: 'Mes tags', just_now: "à l'instant", deleted_user: 'compte supprimé', edited_mark: 'modifié',
     discussion: 'Discussion', discussion_empty: 'Aucun commentaire. Lancez la discussion, ou gardez une note personnelle.',
     discussion_count: { one: '{n} commentaire · {notes} note(s) perso', other: '{n} commentaires · {notes} note(s) perso' },
