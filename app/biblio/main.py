@@ -232,14 +232,35 @@ def require_level(conn: sqlite3.Connection, user: sqlite3.Row, ref_id: int, need
     return lvl
 
 
+def log_event(conn: sqlite3.Connection, ref_id: int, user_id: Optional[int], kind: str, detail: str = "") -> None:
+    """Remember what happened to a reference, for the news of the other users."""
+    conn.execute("INSERT INTO events (ref_id, user_id, kind, detail) VALUES (?, ?, ?, ?)",
+                 (ref_id, user_id, kind, detail[:200]))
+
+
+def tags_change_detail(before: List[str], after: List[str]) -> str:
+    """'+a +b −c' for the news."""
+    return " ".join([f"+{x}" for x in after if x not in before] + [f"−{x}" for x in before if x not in after])
+
+
+def key_suffix(n: int) -> str:
+    """1 -> a, 26 -> z, 27 -> aa, 28 -> ab… (like JabRef)"""
+    out = ""
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        out = chr(97 + r) + out
+    return out
+
+
 def unique_citekey(conn: sqlite3.Connection, key: str, exclude_id: Optional[int] = None) -> str:
-    candidate, n = key, 1
+    """The key if free, otherwise key + a, b, c… (Dupont2020, Dupont2020a, Dupont2020b)."""
+    candidate, n = key, 0
     while True:
         row = conn.execute("SELECT id FROM refs WHERE citekey = ?", (candidate,)).fetchone()
         if row is None or row["id"] == exclude_id:
             return candidate
         n += 1
-        candidate = f"{key}-{n}"
+        candidate = key + key_suffix(n)
 
 
 
@@ -309,7 +330,9 @@ def import_entries(conn: sqlite3.Connection, user: sqlite3.Row, entries: List[Di
                             skipped.append({"key": entry["key"], "reason": t("duplicate_doi", key=dup["citekey"]), "id": dup["id"],
                                         "citekey": dup["citekey"]})
                             continue
-                created.append(insert_entry(conn, entry, user["id"], tags))
+                item = insert_entry(conn, entry, user["id"], tags)
+                log_event(conn, item["id"], user["id"], "added", " ".join(f"+{x}" for x in tags))
+                created.append(item)
             except bibtex.BibTeXError as exc:
                 errors.append({"key": entry.get("key", "?"), "reason": str(exc)})
     return {"created": created, "skipped": skipped, "errors": errors}
@@ -398,10 +421,15 @@ def check_new_user(username: str, password: str) -> None:
 
 @app.get("/api/me")
 def me(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_conn)):
-    grants = conn.execute("""SELECT t.name, g.level FROM grants g JOIN tags t ON t.id = g.tag_id
-                              WHERE g.user_id = ? ORDER BY t.name""", (user["id"],)).fetchall()
+    uid = {"uid": user["id"]}
+    grants = conn.execute(f"""SELECT t.name, u.lvl FROM ({access.USER_TAGS_SQL}) u JOIN tags t ON t.id = u.tag_id
+                               ORDER BY t.name""", uid).fetchall()
     data = user_json(user)
-    data["grants"] = [{"tag": g["name"], "level": g["level"]} for g in grants]
+    data["grants"] = [{"tag": g["name"], "level": "write" if g["lvl"] >= 2 else "read"} for g in grants]
+    data["groups"] = [r["name"] for r in conn.execute(
+        "SELECT g.name FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = :uid ORDER BY g.name", uid)]
+    data["managed_tags"] = [r["name"] for r in conn.execute(
+        "SELECT t.name FROM tag_managers m JOIN tags t ON t.id = m.tag_id WHERE m.user_id = :uid ORDER BY t.name", uid)]
     return data
 
 
@@ -544,8 +572,8 @@ def import_doi(body: DoiIn, user: sqlite3.Row = Depends(current_user), conn: sql
         raise error(502, "doi_no_bibtex")
     entry = entries[0]
     entry["fields"].setdefault("doi", doi)
-    # doi.org keys look like "Dupont_2020": keep them, but make them valid
-    entry["key"] = re.sub(r"[^\w:.-]", "", entry["key"]) or "ref"
+    # key like JabRef: first author's last name + year (Dupont2020), then Dupont2020a, b… if taken
+    entry["key"] = bibtex.generate_key(entry["fields"]) or re.sub(r"[^\w:.-]", "", entry["key"]) or "ref"
     return import_entries(conn, user, [entry], normalize_tags(body.tags), skip_duplicates=True)
 
 
@@ -575,6 +603,7 @@ def update_bibtex(ref_id: int, body: BibtexIn, user: sqlite3.Row = Depends(curre
                       s["authors"], s["year"], s["venue"], s["doi"], ref_id))
     # the PDF file is named after the key: follow a key change
     storage.rename_pdf(conn, ref_id, entry["key"])
+    log_event(conn, ref_id, user["id"], "edited")
     return get_ref(ref_id, user, conn)
 
 
@@ -583,9 +612,13 @@ def update_tags(ref_id: int, body: TagsIn, user: sqlite3.Row = Depends(current_u
                 conn: sqlite3.Connection = Depends(db.get_conn)):
     require_level(conn, user, ref_id, access.WRITE)
     names = normalize_tags(body.tags)
+    before = tags_of(conn, [ref_id])[ref_id]
     with db.transaction(conn):
         set_ref_tags(conn, ref_id, names)
         conn.execute("UPDATE refs SET updated_at = datetime('now') WHERE id = ?", (ref_id,))
+        detail = tags_change_detail(before, names)
+        if detail:
+            log_event(conn, ref_id, user["id"], "tags", detail)
     return {"tags": tags_of(conn, [ref_id])[ref_id]}
 
 
@@ -600,10 +633,14 @@ def bulk_tags(body: BulkTagsIn, user: sqlite3.Row = Depends(current_user), conn:
             if access.level(conn, user, ref_id) < access.WRITE:
                 refused += 1
                 continue
+            before = tags_of(conn, [ref_id])[ref_id]
             for tid in add_ids:
                 conn.execute("INSERT OR IGNORE INTO ref_tags (ref_id, tag_id) VALUES (?, ?)", (ref_id, tid))
             for tid in remove_ids:
                 conn.execute("DELETE FROM ref_tags WHERE ref_id = ? AND tag_id = ?", (ref_id, tid))
+            detail = tags_change_detail(before, tags_of(conn, [ref_id])[ref_id])
+            if detail:
+                log_event(conn, ref_id, user["id"], "tags", detail)
             changed += 1
     return {"changed": changed, "refused": refused}
 
@@ -733,6 +770,7 @@ async def upload_pdf(ref_id: int, file: UploadFile = File(...), user: sqlite3.Ro
     name = os.path.basename(file.filename or "document.pdf")[:200]
     conn.execute("UPDATE refs SET pdf_size = ?, pdf_name = ?, pdf_file = ?, updated_at = datetime('now') WHERE id = ?",
                  (size, name, pdf_file, ref_id))
+    log_event(conn, ref_id, user["id"], "pdf")
     return {"pdf_size": size, "pdf_name": name}
 
 
@@ -806,7 +844,7 @@ def list_tags(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connectio
                                  WHERE {access.visible_refs_sql(user)} GROUP BY t.name""", {"uid": user["id"]}):
         counts[row["name"]] = row["n"]
     extra = "SELECT name FROM tags" if access.is_admin(user) else \
-        "SELECT t.name FROM grants g JOIN tags t ON t.id = g.tag_id WHERE g.user_id = :uid"
+        f"SELECT t.name FROM ({access.USER_TAGS_SQL}) u JOIN tags t ON t.id = u.tag_id"
     for row in conn.execute(extra, {"uid": user["id"]}):
         counts.setdefault(row["name"], 0)
     return [{"name": k, "count": counts[k]} for k in sorted(counts)]
@@ -831,13 +869,15 @@ class UserUpdate(BaseModel):
 
 
 class GrantIn(BaseModel):
-    user_id: int
+    user_id: Optional[int] = None
+    group_id: Optional[int] = None
     tag: str
     level: str  # none | read | write
 
 
 class BulkGrantIn(BaseModel):
-    user_ids: List[int]
+    user_ids: List[int] = Field(default_factory=list)
+    group_ids: List[int] = Field(default_factory=list)
     tags: List[str]
     level: str  # none | read | write
 
@@ -868,9 +908,13 @@ def admin_list_users(_: sqlite3.Row = Depends(admin_user), conn: sqlite3.Connect
     for g in conn.execute("SELECT g.user_id, t.name, g.level FROM grants g JOIN tags t ON t.id = g.tag_id"):
         grants.setdefault(g["user_id"], {})[g["name"]] = g["level"]
     owned = {r["owner_id"]: r["n"] for r in conn.execute("SELECT owner_id, COUNT(*) AS n FROM refs GROUP BY owner_id")}
+    groups: Dict[int, List[str]] = {}
+    for g in conn.execute("SELECT m.user_id, g.name FROM group_members m JOIN groups g ON g.id = m.group_id ORDER BY g.name"):
+        groups.setdefault(g["user_id"], []).append(g["name"])
     for u in users:
         u["grants"] = grants.get(u["id"], {})
         u["owned_refs"] = owned.get(u["id"], 0)
+        u["groups"] = groups.get(u["id"], [])
     return users
 
 
@@ -937,12 +981,16 @@ def admin_delete_user(user_id: int, me_: sqlite3.Row = Depends(admin_user), conn
 
 @app.get("/api/admin/tags")
 def admin_list_tags(_: sqlite3.Row = Depends(admin_user), conn: sqlite3.Connection = Depends(db.get_conn)):
-    tags = [{"id": t["id"], "name": t["name"], "refs": t["n"], "grants": {}} for t in conn.execute(
+    tags = [{"id": t["id"], "name": t["name"], "refs": t["n"], "grants": {}, "group_grants": {}, "managers": []} for t in conn.execute(
         """SELECT t.id, t.name, COUNT(rt.ref_id) AS n FROM tags t LEFT JOIN ref_tags rt ON rt.tag_id = t.id
             GROUP BY t.id ORDER BY t.name""")]
     by_id = {t["id"]: t for t in tags}
     for g in conn.execute("SELECT tag_id, user_id, level FROM grants"):
         by_id[g["tag_id"]]["grants"][str(g["user_id"])] = g["level"]
+    for g in conn.execute("SELECT tag_id, group_id, level FROM group_grants"):
+        by_id[g["tag_id"]]["group_grants"][str(g["group_id"])] = g["level"]
+    for m in conn.execute("SELECT tag_id, user_id FROM tag_managers"):
+        by_id[m["tag_id"]]["managers"].append(m["user_id"])
     untagged = conn.execute("SELECT COUNT(*) AS n FROM refs r WHERE NOT EXISTS (SELECT 1 FROM ref_tags rt WHERE rt.ref_id = r.id)").fetchone()["n"]
     total = conn.execute("SELECT COUNT(*) AS n FROM refs").fetchone()["n"]
     return {"tags": tags, "untagged_refs": untagged, "total_refs": total}
@@ -976,6 +1024,12 @@ def admin_rename_tag(tag_id: int, body: TagRename, _: sqlite3.Row = Depends(admi
             cur = conn.execute("SELECT level FROM grants WHERE user_id = ? AND tag_id = ?", (g["user_id"], tid)).fetchone()
             if cur is None or (cur["level"] == "read" and g["level"] == "write"):
                 conn.execute("INSERT OR REPLACE INTO grants (user_id, tag_id, level) VALUES (?, ?, ?)", (g["user_id"], tid, g["level"]))
+        # same for the groups, and the managers of both tags manage the merged one
+        for g in conn.execute("SELECT group_id, level FROM group_grants WHERE tag_id = ?", (tag_id,)).fetchall():
+            cur = conn.execute("SELECT level FROM group_grants WHERE group_id = ? AND tag_id = ?", (g["group_id"], tid)).fetchone()
+            if cur is None or (cur["level"] == "read" and g["level"] == "write"):
+                conn.execute("INSERT OR REPLACE INTO group_grants (group_id, tag_id, level) VALUES (?, ?, ?)", (g["group_id"], tid, g["level"]))
+        conn.execute("INSERT OR IGNORE INTO tag_managers (tag_id, user_id) SELECT ?, user_id FROM tag_managers WHERE tag_id = ?", (tid, tag_id))
         conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
     return {"id": tid, "name": name, "merged": True}
 
@@ -986,21 +1040,31 @@ def admin_delete_tag(tag_id: int, _: sqlite3.Row = Depends(admin_user), conn: sq
     return {"ok": True}
 
 
-def set_grant(conn, user_id: int, tag_id: int, level: str) -> None:
+def set_grant(conn, user_id: Optional[int], tag_id: int, level: str, group_id: Optional[int] = None) -> None:
+    """Give 'read' / 'write' on a tag to a user or a group, or remove it ('none')."""
+    table, col, who = ("group_grants", "group_id", group_id) if group_id is not None else ("grants", "user_id", user_id)
     if level == "none":
-        conn.execute("DELETE FROM grants WHERE user_id = ? AND tag_id = ?", (user_id, tag_id))
+        conn.execute(f"DELETE FROM {table} WHERE {col} = ? AND tag_id = ?", (who, tag_id))
     else:
-        conn.execute("INSERT OR REPLACE INTO grants (user_id, tag_id, level) VALUES (?, ?, ?)", (user_id, tag_id, level))
+        conn.execute(f"INSERT OR REPLACE INTO {table} ({col}, tag_id, level) VALUES (?, ?, ?)", (who, tag_id, level))
+
+
+def check_grantee(conn, user_id: Optional[int], group_id: Optional[int]) -> None:
+    if (user_id is None) == (group_id is None):
+        raise error(400, "choose_tag_and_user")
+    if user_id is not None and conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+        raise error(404, "user_not_found")
+    if group_id is not None and conn.execute("SELECT 1 FROM groups WHERE id = ?", (group_id,)).fetchone() is None:
+        raise error(404, "group_not_found")
 
 
 @app.put("/api/admin/grants")
 def admin_set_grant(body: GrantIn, _: sqlite3.Row = Depends(admin_user), conn: sqlite3.Connection = Depends(db.get_conn)):
     level = check_level(body.level)
-    if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.user_id,)).fetchone() is None:
-        raise error(404, "user_not_found")
+    check_grantee(conn, body.user_id, body.group_id)
     with db.transaction(conn):
         tid = tag_ids(conn, [normalize_tag(body.tag)])[0]
-        set_grant(conn, body.user_id, tid, level)
+        set_grant(conn, body.user_id, tid, level, body.group_id)
     return {"ok": True}
 
 
@@ -1008,16 +1072,28 @@ def admin_set_grant(body: GrantIn, _: sqlite3.Row = Depends(admin_user), conn: s
 def admin_bulk_grant(body: BulkGrantIn, _: sqlite3.Row = Depends(admin_user), conn: sqlite3.Connection = Depends(db.get_conn)):
     level = check_level(body.level)
     names = normalize_tags(body.tags)
-    if not names or not body.user_ids:
+    if not names or not (body.user_ids or body.group_ids):
         raise error(400, "choose_tag_and_user")
     with db.transaction(conn):
         for uid in body.user_ids:
             if conn.execute("SELECT 1 FROM users WHERE id = ?", (uid,)).fetchone() is None:
                 raise error(404, "user_id_not_found", id=uid)
+        for gid in body.group_ids:
+            if conn.execute("SELECT 1 FROM groups WHERE id = ?", (gid,)).fetchone() is None:
+                raise error(404, "group_not_found")
         for tid in tag_ids(conn, names):
             for uid in body.user_ids:
                 set_grant(conn, uid, tid, level)
-    return {"ok": True, "tags": names, "users": len(body.user_ids)}
+            for gid in body.group_ids:
+                set_grant(conn, None, tid, level, gid)
+    return {"ok": True, "tags": names, "users": len(body.user_ids), "groups": len(body.group_ids)}
+
+
+# ============================================================ collaboration
+# comments, groups, tag managers, news, export links: see collab.py
+from . import collab  # noqa: E402  (imported here: it uses the helpers above)
+
+app.include_router(collab.router)
 
 
 # ====================================================================== static

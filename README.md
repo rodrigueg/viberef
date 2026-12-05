@@ -83,7 +83,7 @@ At start, VibeRef renames `biblio.sqlite` to `viberef.sqlite`, and moves the old
 
 ## Features
 
-- **Add references**: import a `.bib` file (JabRef, Zotero, Mendeley…), paste BibTeX, or give a DOI. The tags you type are applied to the whole batch. Duplicates (same DOI) are skipped, and a key that is already used is renamed (`key-2`).
+- **Add references**: import a `.bib` file (JabRef, Zotero, Mendeley…), paste BibTeX, or give a DOI. The tags you type are applied to the whole batch. Duplicates (same DOI) are skipped, and a key that is already used gets a letter like in JabRef (`Dupont2020a`, `Dupont2020b`…). With a DOI, the key is built like JabRef's default pattern: last name of the first author + year (`Dupont2020`, accents removed).
 - **Import PDFs** (on the *Add* page): drop or choose several PDFs at once; each one is attached to the reference whose BibTeX key is the file name (`Dupont2020.pdf` → `Dupont2020`, case ignored; the file-name form of keys with special characters is accepted too, e.g. `Smith_2020_a.pdf` → `Smith:2020/a`). A preview shows the match and status of each file before sending; references that already have a PDF are skipped unless "replace existing PDFs" is ticked.
 - **List**:
   - columns Read, PDF, **Link**, Year, Authors, Title, Tags, Key, **Added by** and date added. The link opens the DOI, or the `url` field when there is no DOI;
@@ -98,11 +98,16 @@ At start, VibeRef renames `biblio.sqlite` to `viberef.sqlite`, and moves the old
 - **`.bib` export**: of what is displayed, or only of the checked references. Entries used as `crossref` are added when you can access them.
 - **Tags ↔ `groups` field**: like in JabRef, the tags of a reference are written in its BibTeX as `groups = {conference, review}`, in exports and on the reference page. When importing, a `groups` field becomes tags. On the reference page, editing the `groups` line of the BibTeX changes the tags; removing the line leaves them unchanged.
 - **Tag menus**: wherever tags are assigned or removed (reference page, batch action, import forms), a framed drop-down like the language / theme menus lists the existing tags with their colours; type to filter it or to create a new tag (Enter).
-- **Reference page**: its address is `#/ref/<BibTeX key>` (e.g. `http://pi:8000/#/ref/Dupont2020`), so it can be bookmarked or shared; it follows a key change. Its PDF opens at `/pdf/<BibTeX key>.pdf` (e.g. `http://pi:8000/pdf/Dupont2020.pdf`, add `?download=1` to download it). Read checkbox, tags, PDF (open, preview inside the page, download, replace by drag and drop, delete), BibTeX (copy, edit), delete.
+- **Discussion** (reference page, right of the BibTeX): comments seen by everyone who can read the reference, and **personal notes** (🔒) seen only by their author. Each person has a colour, like the tags. Authors can edit or delete their messages; administrators can delete any comment. Enter sends, Shift+Enter starts a new line.
+- **News** (bell left of the language menu): what the others did on the references you can see — added, edited, tags changed, PDF added, commented. A badge counts what you have not seen yet; it is refreshed every minute and cleared when you open the menu. News older than 60 days are not shown.
+- **Export links**: a secret address such as `http://pi:8000/export/<token>.bib` that serves a `.bib` **without login** (Overleaf, JabRef, a LaTeX build…). Create one from the list (*Export link…*, uses the current tag filter) or in *My account*, with a validity of 1, 7, 30, 90 or 365 days, or **permanent**. Its content is computed at each download from what its creator can see *today*, filtered by its tags. *My account* lists your links (expiry, last use) and revokes them.
+- **Reference page**: its address is `#/ref/<BibTeX key>` (e.g. `http://pi:8000/#/ref/Dupont2020`), so it can be bookmarked or shared; it follows a key change. Its PDF opens at `/pdf/<BibTeX key>.pdf` (e.g. `http://pi:8000/pdf/Dupont2020.pdf`, add `?download=1` to download it). Read checkbox, tags, PDF (open, preview in a window over the page, download, replace by drag and drop, delete), BibTeX (copy, edit), delete.
 - **Administration**:
   - **Access by tag**: a tag × account grid where each cell goes from "—" to "Read" then "Write". Buttons apply a level to every account at once, and a form handles *several tags × several accounts*.
   - **Accounts**: create (with a generated password), role, enable or disable, new password, delete.
-  - **Tags**: rename, merge (by renaming to an existing name, which keeps the access rights), delete.
+  - **Groups**: named sets of accounts (e.g. *Field team*, *Reading club*). A group gets access to tags like an account — it has its own columns in the access grid and in the *several tags × several accounts* form — and every member gets that access.
+  - **Tags**: rename, merge (by renaming to an existing name, which keeps the access rights, group rights and managers), delete, and choose the tag's **managers**.
+- **Tag managers** (non-admin accounts chosen by an admin): they get *Write* on their tags and a **My tags** page where they give or remove Read / Write on those tags to accounts and groups. To do so they see the list of active accounts (username and full name only — no e-mail, role or rights) and the names of the groups.
 - **Language**: drop-down menu 🌐 at the top right. *Auto* (the default) follows the language of the system or browser, and falls back to English when VibeRef does not have it. Server error messages follow the chosen language too.
 - **Theme**: drop-down menu next to it, with *Auto* (follows the system), *Light* or *Dark*. The dark theme uses the VS Code "Dark Modern" colors. Both choices are kept per browser.
 
@@ -114,6 +119,9 @@ At start, VibeRef renames `biblio.sqlite` to `viberef.sqlite`, and moves the old
 | the person who added it | own references | own references | own references |
 | tag with **Read** | ✓ | – | – |
 | tag with **Write** | ✓ | ✓ | – |
+| manager of the tag | ✓ | ✓ | – |
+
+Access through a group counts like a personal one; when several apply (personal, groups, manager), the highest wins. Comments need read access.
 
 A reference you cannot access answers "not found", as if it did not exist. The server enforces this rule on the whole API. Adding a tag to a reference shares it with the accounts that have access to that tag. The Read checkbox only needs read access.
 
@@ -126,7 +134,7 @@ The `references/library.bib` file on the Pi contains every reference, whatever t
 
 ## API
 
-The JSON API is documented at `/api/docs`. Requests that change something must send the header `X-Requested-With: viberef`. Export can be scripted with the session cookie: `GET /api/export?tag=gnn&tag=phd&match=all`.
+The JSON API is documented at `/api/docs`. Requests that change something must send the header `X-Requested-With: viberef`. Export can be scripted with the session cookie: `GET /api/export?tag=gnn&tag=phd&match=all`, or without login through an export link (`GET /export/<token>.bib`).
 
 ## Development
 

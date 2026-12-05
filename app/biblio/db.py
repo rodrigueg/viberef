@@ -71,6 +71,70 @@ CREATE TABLE IF NOT EXISTS reads (
     PRIMARY KEY (user_id, ref_id)
 );
 CREATE INDEX IF NOT EXISTS idx_reads_ref ON reads(ref_id);
+
+-- groups of accounts: a tag given to a group gives access to all its members
+CREATE TABLE IF NOT EXISTS groups (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id  INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id);
+CREATE TABLE IF NOT EXISTS group_grants (
+    group_id  INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    tag_id    INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    level     TEXT NOT NULL CHECK (level IN ('read', 'write')),
+    PRIMARY KEY (group_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_grants_tag ON group_grants(tag_id);
+
+-- tag managers: may give / remove access to their tag themselves (and can edit its references)
+CREATE TABLE IF NOT EXISTS tag_managers (
+    tag_id   INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (tag_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tag_managers_user ON tag_managers(user_id);
+
+-- discussion on a reference: shared comments, or private notes (visible to their author only)
+CREATE TABLE IF NOT EXISTS comments (
+    id          INTEGER PRIMARY KEY,
+    ref_id      INTEGER NOT NULL REFERENCES refs(id) ON DELETE CASCADE,
+    user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    private     INTEGER NOT NULL DEFAULT 0,
+    body        TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_comments_ref ON comments(ref_id);
+
+-- what happened to the references (for the "news" bell); old events are pruned
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY,
+    ref_id      INTEGER NOT NULL REFERENCES refs(id) ON DELETE CASCADE,
+    user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    kind        TEXT NOT NULL,            -- added | edited | tags | pdf | comment
+    detail      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
+CREATE INDEX IF NOT EXISTS idx_events_ref ON events(ref_id);
+
+-- secret links to a .bib export that stays up to date (for Overleaf, JabRef, LaTeX builds…)
+CREATE TABLE IF NOT EXISTS export_links (
+    id            INTEGER PRIMARY KEY,
+    token         TEXT NOT NULL UNIQUE,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL DEFAULT '',
+    tags          TEXT NOT NULL DEFAULT '[]',   -- JSON list; empty = every reference the creator can see
+    match         TEXT NOT NULL DEFAULT 'any' CHECK (match IN ('any', 'all')),
+    expires_at    TEXT,                         -- NULL = permanent
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at  TEXT
+);
 """
 
 _lock = threading.Lock()
@@ -109,6 +173,11 @@ def migrate(conn: sqlite3.Connection) -> None:
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(refs)")}
     if "pdf_file" not in columns:
         conn.execute("ALTER TABLE refs ADD COLUMN pdf_file TEXT")
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+    if "news_seen_at" not in columns:
+        # last time the user opened the news: events after it are "new" (existing users start now)
+        conn.execute("ALTER TABLE users ADD COLUMN news_seen_at TEXT")
+        conn.execute("UPDATE users SET news_seen_at = datetime('now')")
 
 
 @contextmanager

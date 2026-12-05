@@ -289,8 +289,15 @@ function applyStaticTexts() {
   document.querySelector('[data-nav="list"]').textContent = t('nav_refs');
   document.querySelector('[data-nav="add"]').textContent = t('nav_add');
   document.querySelector('[data-nav="admin"]').textContent = t('nav_admin');
+  document.querySelector('[data-nav="manage"]').textContent = t('nav_manage');
   $('#logout').textContent = t('logout');
-  fill($('#prefs-slot'), langSelect(), themeSelect());
+  renderPrefs();
+}
+
+/** Top bar, right: [news bell] [language] [theme] */
+function renderPrefs() {
+  fill($('#prefs-slot'), state.me ? newsBell() : null, langSelect(), themeSelect());
+  if (state.me) renderNewsBadge();
 }
 
 // ---------------------------------------------------------------------- API
@@ -388,11 +395,12 @@ function route() {
   if (parts[0] === 'add') { nav('add'); return viewAdd(); }
   if (parts[0] === 'admin' && state.me.role === 'admin') { nav('admin'); return viewAdmin(parts[1] || 'access'); }
   if (parts[0] === 'account') { nav('account'); return viewAccount(); }
+  if (parts[0] === 'manage') { nav('manage'); return viewManage(); }
   nav('list');
   return viewList();
 }
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => { if (news.node) news.node.open = false; route(); refreshNews(); });
 // "Auto" language: follow a change of the system / browser language
 window.addEventListener('languagechange', () => { if (langChoice() === 'auto') setLang('auto'); });
 
@@ -416,6 +424,9 @@ async function start() {
 function showApp() {
   $('#topbar').hidden = false;
   $('#nav-admin').hidden = state.me.role !== 'admin';
+  $('#nav-manage').hidden = !(state.me.managed_tags || []).length;
+  renderPrefs();
+  startNews();
   $('#nav-user').textContent = state.me.full_name || state.me.username;
   $('#nav-user').title = t('my_account');
   route();
@@ -426,6 +437,7 @@ $('#logout').addEventListener('click', async () => {
   state.me = null;
   state.refs = null;
   state.selected.clear();
+  stopNews();
   showLogin();
 });
 
@@ -593,6 +605,7 @@ async function viewList() {
       el('div', { class: 'spacer' }),
       columnsMenu(),
       el('button', { type: 'button', class: 'btn', disabled: !all.length, onclick: () => bulkTagDialog(all) }, t('tag_display', { n: all.length })),
+      el('button', { type: 'button', class: 'btn', title: t('link_btn_title'), onclick: () => exportLinkDialog(f.untagged ? [] : f.tags, f.mode) }, t('link_btn')),
       exportAll);
 
     if (!sel.length) { selectionBar.hidden = true; fill(selectionBar); return; }
@@ -800,6 +813,28 @@ function modal(title, body, okLabel, onOk, okClass) {
 
 // ---------------------------------------------------------------- ref view
 
+/** PDF in a window over the page (like a photo viewer): Esc, the × or a click outside closes it. */
+function pdfLightbox(ref) {
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    document.body.classList.remove('no-scroll');
+    box.remove();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const box = el('div', { class: 'lightbox', onclick: (e) => { if (e.target === box) close(); } },
+    el('div', { class: 'lightbox-panel', role: 'dialog', 'aria-label': t('pdf_preview_title') },
+      el('div', { class: 'lightbox-bar' },
+        el('span', { class: 'lightbox-title' }, ref.title || ref.citekey),
+        el('a', { class: 'btn btn-sm', href: pdfHref(ref.citekey), target: '_blank', rel: 'noopener' }, t('open_new_tab')),
+        el('a', { class: 'btn btn-sm', href: pdfHref(ref.citekey, true) }, t('download')),
+        el('button', { type: 'button', class: 'lightbox-close', title: t('close'), 'aria-label': t('close'), onclick: close }, '×')),
+      el('iframe', { class: 'lightbox-frame', src: pdfHref(ref.citekey), title: t('pdf_preview_title') })));
+  document.addEventListener('keydown', onKey);
+  document.body.classList.add('no-scroll');
+  document.body.append(box);
+  window.addEventListener('hashchange', close, { once: true });
+}
+
 async function viewRef(citekey) {
   mount(el('p', { class: 'muted pad' }, t('loading')));
   let ref;
@@ -813,6 +848,7 @@ async function viewRef(citekey) {
   const tagsBox = el('div', { class: 'card' });
   const pdfBox = el('div', { class: 'card' });
   const bibBox = el('div', { class: 'card' });
+  const talkBox = discussionCard(ref);
   const head = el('div', { class: 'ref-head' });
 
   function updateCache() {
@@ -848,7 +884,7 @@ async function viewRef(citekey) {
       ] : null);
   }
 
-  function renderPdf(preview) {
+  function renderPdf() {
     const file = el('input', { type: 'file', accept: '.pdf,application/pdf', hidden: true, onchange: () => upload(file.files[0]) });
     const progress = el('progress', { max: 100, value: 0, hidden: true });
 
@@ -861,7 +897,7 @@ async function viewRef(citekey) {
         Object.assign(ref, { has_pdf: true, pdf_size: r.pdf_size, pdf_name: r.pdf_name });
         updateCache();
         toast(t('pdf_saved'));
-        renderPdf(false);
+        renderPdf();
       } catch (e) {
         toast(e.message, 'error');
       }
@@ -878,7 +914,7 @@ async function viewRef(citekey) {
       el('h3', {}, t('pdf')),
       ref.has_pdf ? el('div', { class: 'pdf-actions' },
         el('a', { class: 'btn btn-primary', href: pdfHref(ref.citekey), target: '_blank', rel: 'noopener' }, t('open')),
-        el('button', { type: 'button', class: 'btn', onclick: () => renderPdf(!preview) }, preview ? t('hide_preview') : t('preview_here')),
+        el('button', { type: 'button', class: 'btn', onclick: () => pdfLightbox(ref) }, t('preview')),
         el('a', { class: 'btn', href: pdfHref(ref.citekey, true) }, t('download')),
         ref.can_edit ? el('button', { type: 'button', class: 'btn btn-danger-ghost', onclick: async () => {
           if (!confirm(t('delete_pdf_q'))) return;
@@ -886,14 +922,13 @@ async function viewRef(citekey) {
             await api('DELETE', `/api/refs/${ref.id}/pdf`);
             Object.assign(ref, { has_pdf: false, pdf_size: null, pdf_name: null });
             updateCache();
-            renderPdf(false);
+            renderPdf();
             toast(t('pdf_deleted'));
           } catch (e) { fail(e); }
         } }, t('delete')) : null,
         el('span', { class: 'muted small' }, [ref.pdf_name, fmtSize(ref.pdf_size)].filter(Boolean).join(' · ')))
         : el('p', { class: 'muted' }, t('no_pdf')),
-      ref.can_edit ? [drop, file, progress] : null,
-      preview && ref.has_pdf ? el('iframe', { class: 'pdf-frame', src: pdfHref(ref.citekey), title: t('pdf_preview_title') }) : null);
+      ref.can_edit ? [drop, file, progress] : null);
   }
 
   function renderBib(editing) {
@@ -951,10 +986,10 @@ async function viewRef(citekey) {
 
   renderHead();
   renderTags();
-  renderPdf(false);
+  renderPdf();
   renderBib(false);
 
-  mount(head, el('div', { class: 'ref-grid' }, tagsBox, pdfBox), bibBox,
+  mount(head, el('div', { class: 'ref-grid' }, tagsBox, pdfBox), el('div', { class: 'ref-grid ref-grid-bib' }, bibBox, talkBox),
     ref.can_delete ? el('div', { class: 'danger-zone' },
       el('button', { type: 'button', class: 'btn btn-danger-ghost', onclick: async () => {
         if (!confirm(t('delete_ref_q', { key: ref.citekey }))) return;
@@ -1180,7 +1215,7 @@ async function viewAccount() {
   const cur = el('input', { type: 'password', required: true, autocomplete: 'current-password' });
   const nw = el('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: state.config.min_password });
   const nw2 = el('input', { type: 'password', required: true, autocomplete: 'new-password' });
-  const form = el('form', { class: 'card narrow', onsubmit: async (e) => {
+  const form = el('form', { class: 'card', onsubmit: async (e) => {
     e.preventDefault();
     if (nw.value !== nw2.value) return toast(t('passwords_differ'), 'error');
     try {
@@ -1196,7 +1231,7 @@ async function viewAccount() {
   el('div', { class: 'form-actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('change'))));
 
   mount(el('h1', { class: 'page-title' }, t('account_title')),
-    el('div', { class: 'card narrow' },
+    el('div', { class: 'account-grid' }, el('div', { class: 'card' },
       el('h3', {}, me.full_name || me.username),
       el('p', {}, el('span', { class: 'muted' }, t('username_label')), me.username),
       me.email ? el('p', {}, el('span', { class: 'muted' }, t('email_label')), me.email) : null,
@@ -1206,47 +1241,465 @@ async function viewAccount() {
         me.grants.length ? el('div', { class: 'tags-line' }, me.grants.map((g) => tagChip(g.tag, { title: g.level === 'write' ? t('level_write_title') : t('level_read_title') })))
           : el('p', { class: 'muted' }, t('my_tags_none')),
         el('p', { class: 'hint' }, t('my_tags_hint')),
+        me.groups.length ? [el('h4', {}, t('my_groups')), el('div', {}, me.groups.map((g) => el('span', { class: 'group-chip' }, '👥 ' + g)))] : null,
+        me.managed_tags.length ? [el('h4', {}, t('my_managed')),
+          el('div', { class: 'tags-line' }, me.managed_tags.map((x) => tagChip(x))),
+          el('p', {}, el('a', { href: '#/manage' }, t('manage_link')))] : null,
       ] : null),
-    form);
+    form),
+    exportLinksCard());
+  state.me = Object.assign(state.me, { groups: me.groups, managed_tags: me.managed_tags });
+  $('#nav-manage').hidden = !me.managed_tags.length;
+}
+
+// ----------------------------------------------------------- collaboration
+
+/** Server dates are UTC "YYYY-MM-DD HH:MM:SS" */
+function parseUtc(s) {
+  return s ? new Date(s.replace(' ', 'T') + 'Z') : null;
+}
+
+function timeAgo(s) {
+  const d = parseUtc(s);
+  if (!d) return '';
+  const sec = Math.round((d - Date.now()) / 1000);
+  const rtf = new Intl.RelativeTimeFormat(LANG, { numeric: 'auto' });
+  const steps = [[60, 'second'], [3600, 'minute'], [86400, 'hour'], [86400 * 7, 'day']];
+  if (Math.abs(sec) < 45) return t('just_now');
+  for (let i = 1; i < steps.length; i++) {
+    if (Math.abs(sec) < steps[i][0]) return rtf.format(Math.round(sec / steps[i - 1][0]), steps[i][1]);
+  }
+  return d.toLocaleDateString(LANG);
+}
+
+function fullDate(s) {
+  const d = parseUtc(s);
+  return d ? d.toLocaleString(LANG) : '';
+}
+
+/** Discussion of a reference: shared comments and personal notes, one colour per person (like the tags). */
+function discussionCard(ref) {
+  const box = el('div', { class: 'card talk' });
+  const list = el('div', { class: 'talk-list' });
+  let comments = null;
+
+  const area = el('textarea', { class: 'talk-input', rows: 3, placeholder: t('comment_ph'), maxlength: 5000 });
+  const priv = el('input', { type: 'checkbox' });
+  const send = el('button', { type: 'submit', class: 'btn btn-primary btn-sm' }, t('comment_send'));
+  const form = el('form', { class: 'talk-form', onsubmit: async (e) => {
+    e.preventDefault();
+    if (!area.value.trim()) return;
+    send.disabled = true;
+    try {
+      comments.push(await api('POST', `/api/refs/${ref.id}/comments`, { body: area.value, private: priv.checked }));
+      area.value = '';
+      renderList(true);
+    } catch (ex) { fail(ex); }
+    send.disabled = false;
+    area.focus();
+  } },
+  area,
+  el('div', { class: 'talk-form-row' },
+    el('label', { class: 'check-inline small', title: t('note_private_title') }, priv, t('note_private')),
+    el('span', { class: 'muted small' }, t('ctrl_enter')), send));
+  // Enter sends, Shift+Enter starts a new line (not while composing accents/IME)
+  area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  priv.addEventListener('change', () => { area.placeholder = t(priv.checked ? 'note_ph' : 'comment_ph'); form.classList.toggle('talk-form-private', priv.checked); });
+
+  function message(c) {
+    const who = c.author || '?';
+    const body = el('div', { class: 'msg-body' }, c.body);
+    const actions = el('span', { class: 'msg-actions' },
+      c.can_edit ? el('button', { type: 'button', class: 'link small', onclick: () => editMessage(c, body, actions) }, t('edit')) : null,
+      c.can_delete ? el('button', { type: 'button', class: 'link small danger', onclick: async () => {
+        if (!confirm(t(c.private ? 'note_delete_q' : 'comment_delete_q'))) return;
+        try {
+          await api('DELETE', `/api/comments/${c.id}`);
+          comments = comments.filter((x) => x.id !== c.id);
+          renderList();
+        } catch (e) { fail(e); }
+      } }, t('delete')) : null);
+    return el('div', { class: 'msg' + (c.mine ? ' msg-mine' : '') + (c.private ? ' msg-private' : ''), style: `--h:${tagHue(who)}` },
+      el('div', { class: 'msg-head' },
+        el('span', { class: 'msg-author' }, c.author ? c.author_name : t('deleted_user')),
+        c.private ? el('span', { class: 'msg-badge', title: t('note_private_title') }, '🔒 ' + t('note_badge')) : null,
+        el('span', { class: 'msg-time', title: fullDate(c.created_at) }, timeAgo(c.created_at),
+          c.updated_at && c.updated_at !== c.created_at ? ' · ' + t('edited_mark') : ''),
+        actions),
+      body);
+  }
+
+  function editMessage(c, body, actions) {
+    const ta = el('textarea', { class: 'talk-input', rows: Math.max(3, c.body.split('\n').length + 1), maxlength: 5000 });
+    ta.value = c.body;
+    actions.hidden = true;
+    fill(body, ta, el('div', { class: 'form-actions' },
+      el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => renderList() }, t('cancel')),
+      el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: async () => {
+        try {
+          Object.assign(c, await api('PUT', `/api/comments/${c.id}`, { body: ta.value }));
+          renderList();
+        } catch (e) { fail(e); }
+      } }, t('save'))));
+    ta.focus();
+  }
+
+  function renderList(scroll) {
+    const shared = comments.filter((c) => !c.private).length;
+    fill(head, el('h3', {}, t('discussion')),
+      el('span', { class: 'muted small' }, t('discussion_count', { n: shared, notes: comments.length - shared })));
+    fill(list, comments.length ? comments.map(message) : el('p', { class: 'muted small talk-empty' }, t('discussion_empty')));
+    if (scroll) list.scrollTop = list.scrollHeight;
+  }
+
+  const head = el('div', { class: 'card-head' }, el('h3', {}, t('discussion')));
+  fill(box, head, list, form, el('p', { class: 'hint' }, t('discussion_hint')));
+  fill(list, el('p', { class: 'muted small' }, t('loading')));
+  api('GET', `/api/refs/${ref.id}/comments`).then((c) => { comments = c; renderList(true); }).catch(fail);
+  return box;
+}
+
+// -------------------------------------------------------------------- news
+
+const BELL_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+const news = { data: null, timer: null, node: null, badge: null, menu: null };
+
+function newsBell() {
+  if (news.node) {
+    news.node.querySelector('summary').title = t('news_title');
+    return news.node;
+  }
+  const icon = el('span', { class: 'pref-icon', 'aria-hidden': 'true' });
+  icon.innerHTML = BELL_ICON; // static icon
+  news.badge = el('span', { class: 'bell-badge', hidden: true });
+  news.menu = el('div', { class: 'dropdown-menu news-menu' });
+  news.node = el('details', { class: 'dropdown news' },
+    el('summary', { class: 'pref bell', title: t('news_title'), 'aria-label': t('news_title') }, icon, news.badge),
+    news.menu);
+  news.node.addEventListener('toggle', async () => {
+    if (!news.node.open) return;
+    await refreshNews();
+    renderNewsMenu();
+    if (news.data && news.data.unseen) {
+      try { await api('POST', '/api/news/seen'); } catch (e) { /* ignore */ }
+      news.data.unseen = 0;
+      renderNewsBadge();
+    }
+  });
+  return news.node;
+}
+
+function renderNewsBadge() {
+  if (!news.badge) return;
+  const n = news.data ? news.data.unseen : 0;
+  news.badge.hidden = !n;
+  news.badge.textContent = n > 99 ? '99+' : String(n);
+  news.node.classList.toggle('has-news', !!n);
+}
+
+function newsText(item) {
+  const who = item.actor ? item.actor_name : t('deleted_user');
+  return t('news_' + item.kind, { who });
+}
+
+function renderNewsMenu() {
+  const items = news.data ? news.data.items : [];
+  fill(news.menu,
+    el('div', { class: 'news-head' }, el('strong', {}, t('news_title')), el('span', { class: 'muted small' }, t('news_scope'))),
+    items.length ? el('div', { class: 'news-list' }, items.map((it) => el('a', {
+      class: 'news-item' + (it.unseen ? ' unseen' : ''), href: refHref(it.citekey), onclick: () => { news.node.open = false; } },
+    el('div', { class: 'news-line' }, el('span', { class: 'news-who', style: `--h:${tagHue(it.actor || '?')}` }, newsText(it)),
+      el('span', { class: 'muted small', title: fullDate(it.created_at) }, timeAgo(it.created_at))),
+    el('div', { class: 'news-ref' }, it.title || it.citekey),
+    it.detail ? el('div', { class: 'news-detail' }, it.kind === 'comment' ? '« ' + it.detail + ' »' : it.detail) : null)))
+      : el('p', { class: 'muted small news-empty' }, t('news_empty')));
+}
+
+async function refreshNews() {
+  if (!state.me) return;
+  try { news.data = await api('GET', '/api/news', undefined, { noRedirect: true }); } catch (e) { return; }
+  renderNewsBadge();
+  if (news.node && news.node.open) renderNewsMenu();
+}
+
+function startNews() {
+  stopNews();
+  refreshNews();
+  news.timer = setInterval(() => { if (!document.hidden) refreshNews(); }, 60000);
+}
+
+function stopNews() {
+  clearInterval(news.timer);
+  news.timer = null;
+  news.data = null;
+  renderNewsBadge();
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden && news.timer) refreshNews(); });
+
+// ------------------------------------------------------------ export links
+
+const LINK_DAYS = [1, 7, 30, 90, 365, 0]; // 0 = permanent
+
+function durationSelect(value = 30) {
+  const sel = el('select', {}, LINK_DAYS.map((d) => el('option', { value: d }, d ? t('days_n', { n: d }) : t('permanent'))));
+  sel.value = String(value);
+  return sel;
+}
+
+function absoluteUrl(path) {
+  return location.origin + path;
+}
+
+function showLinkCreated(link) {
+  const input = el('input', { value: absoluteUrl(link.url), readonly: true, class: 'mono', onfocus: (e) => e.target.select() });
+  modal(t('link_created'), [input, el('p', { class: 'hint' }, t('link_created_hint'))], t('copy'), async () => copyText(input.value));
+  setTimeout(() => input.select(), 50);
+}
+
+async function createLink(body) {
+  const link = await api('POST', '/api/export-links', body);
+  showLinkCreated(link);
+  return link;
+}
+
+/** From the list: a link with the tags of the current filter */
+function exportLinkDialog(tags, match) {
+  const name = el('input', { value: tags.join('-'), placeholder: t('link_name_ph'), maxlength: 80 });
+  const days = durationSelect(30);
+  modal(t('link_new'), [
+    el('p', {}, tags.length ? [t('link_for_tags', { mode: tags.length > 1 ? t(match === 'all' ? 'match_all' : 'match_any') : '' }), ' ', tags.map((x) => tagChip(x))]
+      : t('link_all_refs')),
+    el('label', {}, t('link_name'), name),
+    el('label', {}, t('link_validity'), days),
+    el('p', { class: 'hint' }, t('link_hint')),
+  ], t('create'), async () => {
+    const d = parseInt(days.value, 10);
+    await createLink({ name: name.value, tags, match, days: d || null });
+  });
+  setTimeout(() => name.focus(), 50);
+}
+
+function exportLinksCard() {
+  const card = el('div', { class: 'card' });
+  const tableWrap = el('div', {});
+  const name = el('input', { placeholder: t('link_name_ph'), maxlength: 80 });
+  let known = [];
+  const tagSel = tagSelection({ label: t('tags'), icon: 'plus', options: () => known });
+  const match = el('select', {}, el('option', { value: 'any' }, t('match_any')), el('option', { value: 'all' }, t('match_all')));
+  const days = durationSelect(30);
+  api('GET', '/api/tags').then((l) => { known = l.map((x) => x.name); }).catch(() => {});
+
+  async function load() {
+    let links;
+    try { links = await api('GET', '/api/export-links'); } catch (e) { return fail(e); }
+    fill(tableWrap, links.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'users' },
+      el('thead', {}, el('tr', {}, [t('link_name'), t('tags'), t('link_validity'), t('link_last_used'), ''].map((h) => el('th', {}, h)))),
+      el('tbody', {}, links.map((l) => el('tr', { class: l.expired ? 'inactive' : '' },
+        el('td', {}, l.name || el('span', { class: 'muted' }, t('none_dash'))),
+        el('td', {}, l.tags.length ? [l.tags.map((x) => tagChip(x)), l.tags.length > 1 ? el('span', { class: 'muted small' }, t(l.match === 'all' ? 'match_all' : 'match_any')) : null]
+          : el('span', { class: 'muted' }, t('link_all_short'))),
+        el('td', { class: 'nowrap' }, l.expired ? el('span', { class: 'danger' }, t('link_expired'))
+          : l.expires_at ? el('span', { title: fullDate(l.expires_at) }, t('until_date', { date: parseUtc(l.expires_at).toLocaleDateString(LANG) }))
+            : t('permanent')),
+        el('td', { class: 'nowrap muted small' }, l.last_used_at ? el('span', { title: fullDate(l.last_used_at) }, timeAgo(l.last_used_at)) : t('never')),
+        el('td', { class: 'nowrap' },
+          l.expired ? null : el('button', { type: 'button', class: 'btn btn-xs', onclick: () => copyText(absoluteUrl(l.url)) }, t('copy_link')),
+          el('button', { type: 'button', class: 'btn btn-xs btn-danger-ghost', onclick: async () => {
+            if (!confirm(t('link_delete_q'))) return;
+            try { await api('DELETE', `/api/export-links/${l.id}`); load(); } catch (e) { fail(e); }
+          } }, t('revoke')))))))) : el('p', { class: 'muted' }, t('links_none')));
+  }
+
+  fill(card,
+    el('h3', {}, t('links_title')),
+    el('p', { class: 'hint' }, t('link_hint')),
+    tableWrap,
+    el('form', { class: 'link-form', onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        const d = parseInt(days.value, 10);
+        await createLink({ name: name.value, tags: tagSel.values(), match: match.value, days: d || null });
+        name.value = '';
+        load();
+      } catch (ex) { fail(ex); }
+    } },
+    el('h4', {}, t('link_new')),
+    el('div', { class: 'link-form-row' },
+      el('label', {}, t('link_name'), name),
+      el('label', {}, t('link_validity'), days),
+      el('label', {}, t('link_match'), match)),
+    tagSel.node,
+    el('p', { class: 'hint' }, t('link_no_tag_hint')),
+    el('div', { class: 'form-actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('create')))));
+  load();
+  return card;
+}
+
+// ---------------------------------------------------------- tag managers
+
+function personLabel(u) {
+  return u.full_name ? `${u.full_name} (${u.username})` : u.username;
+}
+
+function levelSelect(value, onchange, withNone = true) {
+  const sel = el('select', { class: 'lvl-select', onchange: () => onchange(sel.value) },
+    el('option', { value: 'read' }, t('lvl_read_opt')), el('option', { value: 'write' }, t('lvl_write_opt')),
+    withNone ? el('option', { value: 'none' }, t('remove_access')) : null);
+  sel.value = value;
+  return sel;
+}
+
+async function viewManage() {
+  mount(el('p', { class: 'muted pad' }, t('loading')));
+  let data;
+  try { data = await api('GET', '/api/manage/tags'); } catch (e) { return fail(e); }
+  const dir = data.directory;
+  const reload = () => viewManage();
+
+  const setAccess = async (tag, who, level) => {
+    try {
+      await api('PUT', `/api/manage/tags/${tag.id}/access`, Object.assign({ level }, who));
+      toast(t('access_updated'));
+      state.refs = null;
+      reload();
+    } catch (e) { fail(e); reload(); }
+  };
+
+  function tagCard(tag) {
+    const userIds = new Set(tag.users.map((u) => u.id));
+    const groupIds = new Set(tag.groups.map((g) => g.id));
+    const who = el('select', {},
+      el('option', { value: '' }, t('choose_dots')),
+      dir.groups.some((g) => !groupIds.has(g.id)) ? el('optgroup', { label: t('groups') },
+        dir.groups.filter((g) => !groupIds.has(g.id)).map((g) => el('option', { value: 'g' + g.id }, '👥 ' + g.name))) : null,
+      el('optgroup', { label: t('accounts') },
+        dir.users.filter((u) => !userIds.has(u.id) && u.id !== state.me.id).map((u) => el('option', { value: 'u' + u.id }, personLabel(u)))));
+    const lvl = levelSelect('read', () => {}, false);
+    const rows = [
+      ...tag.groups.map((g) => el('tr', {}, el('td', {}, el('span', { class: 'group-chip' }, '👥 ' + g.name)),
+        el('td', {}, levelSelect(g.level, (v) => setAccess(tag, { group_id: g.id }, v))))),
+      ...tag.users.map((u) => el('tr', {}, el('td', {}, personLabel(u)),
+        el('td', {}, levelSelect(u.level, (v) => setAccess(tag, { user_id: u.id }, v))))),
+    ];
+    return el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('h3', {}, tagChip(tag.name)), el('span', { class: 'muted small' }, t('n_refs', { n: tag.refs }))),
+      el('p', { class: 'muted small' }, t('managers_label'), tag.managers.map(personLabel).join(', ')),
+      rows.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'users' },
+        el('thead', {}, el('tr', {}, el('th', {}, t('who')), el('th', {}, t('access')))), el('tbody', {}, rows)))
+        : el('p', { class: 'muted' }, t('manage_nobody')),
+      el('form', { class: 'inline-form', onsubmit: (e) => {
+        e.preventDefault();
+        if (!who.value) return;
+        const id = parseInt(who.value.slice(1), 10);
+        setAccess(tag, who.value[0] === 'g' ? { group_id: id } : { user_id: id }, lvl.value);
+      } }, who, lvl, el('button', { type: 'submit', class: 'btn' }, t('give_access'))));
+  }
+
+  mount(el('h1', { class: 'page-title' }, t('manage_title')),
+    el('p', { class: 'hint' }, t('manage_hint')),
+    data.tags.length ? data.tags.map(tagCard) : el('p', { class: 'muted' }, t('manage_none')));
+}
+
+// ------------------------------------------------------------ admin groups
+
+function memberChecklist(users, chosen) {
+  const boxes = users.map((u) => ({ u, box: el('input', { type: 'checkbox', checked: chosen.includes(u.id) }) }));
+  const filter = el('input', { type: 'search', placeholder: t('filter_accounts'), class: 'search small-search' });
+  const list = el('div', { class: 'checklist checklist-tall' },
+    boxes.map((b) => el('label', { class: 'check-inline', 'data-q': (b.u.username + ' ' + (b.u.full_name || '')).toLowerCase() }, b.box, personLabel(b.u))));
+  filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    list.querySelectorAll('label').forEach((l) => { l.hidden = q && !l.dataset.q.includes(q); });
+  });
+  return { node: [filter, list], values: () => boxes.filter((b) => b.box.checked).map((b) => b.u.id) };
+}
+
+function adminGroups(groups, users, reload) {
+  const byId = Object.fromEntries(users.map((u) => [u.id, u]));
+  const name = el('input', { required: true, placeholder: t('group_name_ph'), maxlength: 60 });
+  const create = el('form', { class: 'inline-form', onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/api/admin/groups', { name: name.value }); toast(t('group_created')); reload(); } catch (ex) { fail(ex); }
+  } }, name, el('button', { type: 'submit', class: 'btn btn-primary' }, t('create_group')));
+
+  const rows = groups.map((g) => el('tr', {},
+    el('td', {}, el('span', { class: 'group-chip' }, '👥 ' + g.name)),
+    el('td', {}, g.members.length ? g.members.map((id) => byId[id] ? el('span', { class: 'person-chip', style: `--h:${tagHue(byId[id].username)}`, title: byId[id].full_name || '' }, byId[id].username) : null)
+      : el('span', { class: 'muted' }, t('none_word'))),
+    el('td', {}, Object.keys(g.grants).length ? Object.entries(g.grants).map(([tag, l]) => tagChip(tag + (l === 'write' ? ' ✎' : ''), { title: l === 'write' ? t('level_write_title') : t('level_read_title') }))
+      : el('span', { class: 'muted' }, t('none_word'))),
+    el('td', { class: 'nowrap' },
+      el('button', { type: 'button', class: 'btn btn-xs', onclick: () => {
+        const cl = memberChecklist(users.filter((u) => u.role !== 'admin'), g.members);
+        modal(t('group_members_of', { name: g.name }), cl.node, t('save'), async () => {
+          await api('PUT', `/api/admin/groups/${g.id}`, { members: cl.values() });
+          toast(t('group_saved'));
+          reload();
+        });
+      } }, t('members_btn')),
+      el('button', { type: 'button', class: 'btn btn-xs', onclick: () => {
+        const n = el('input', { value: g.name, required: true, maxlength: 60 });
+        modal(t('rename_group_q', { name: g.name }), el('label', {}, t('new_name'), n), t('rename'), async () => {
+          await api('PUT', `/api/admin/groups/${g.id}`, { name: n.value });
+          reload();
+        });
+        setTimeout(() => n.select(), 50);
+      } }, t('rename')),
+      el('button', { type: 'button', class: 'btn btn-xs btn-danger-ghost', onclick: async () => {
+        if (!confirm(t('delete_group_q', { name: g.name }))) return;
+        try { await api('DELETE', `/api/admin/groups/${g.id}`); toast(t('group_deleted')); reload(); } catch (e) { fail(e); }
+      } }, t('delete')))));
+
+  return el('div', { class: 'card' },
+    el('h3', {}, t('groups_n', { n: groups.length })),
+    el('p', { class: 'hint' }, t('groups_hint')),
+    groups.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'users' },
+      el('thead', {}, el('tr', {}, [t('col_group'), t('col_members'), t('col_access'), ''].map((h) => el('th', {}, h)))),
+      el('tbody', {}, rows))) : el('p', { class: 'muted' }, t('groups_none')),
+    create);
 }
 
 // -------------------------------------------------------------- admin view
 
 async function viewAdmin(tab) {
   mount(el('p', { class: 'muted pad' }, t('loading')));
-  let users, tagData;
+  let users, tagData, groups;
   try {
-    [users, tagData] = await Promise.all([api('GET', '/api/admin/users'), api('GET', '/api/admin/tags')]);
+    [users, tagData, groups] = await Promise.all([api('GET', '/api/admin/users'), api('GET', '/api/admin/tags'), api('GET', '/api/admin/groups')]);
   } catch (e) { return fail(e); }
   const reload = () => viewAdmin(tab);
   const tabs = el('div', { class: 'tabs' },
-    [['access', t('tab_access')], ['users', t('tab_users')], ['tags', t('tab_tags')]].map(([k, label]) =>
+    [['access', t('tab_access')], ['users', t('tab_users')], ['groups', t('tab_groups')], ['tags', t('tab_tags')]].map(([k, label]) =>
       el('a', { href: '#/admin/' + k, class: tab === k ? 'active' : '' }, label)));
   const members = users.filter((u) => u.role !== 'admin');
   let content;
   if (tab === 'users') content = adminUsers(users, reload);
-  else if (tab === 'tags') content = adminTags(tagData, reload);
-  else content = adminAccess(members, tagData, reload);
+  else if (tab === 'groups') content = adminGroups(groups, users, reload);
+  else if (tab === 'tags') content = adminTags(tagData, users, reload);
+  else content = adminAccess(members, groups, tagData, reload);
   mount(el('h1', { class: 'page-title' }, t('admin_title')), tabs, content);
 }
 
 const LEVELS = ['none', 'read', 'write'];
 
-function adminAccess(members, tagData, reload) {
+function adminAccess(members, groups, tagData, reload) {
   const filter = el('input', { type: 'search', placeholder: t('filter_tags'), class: 'search small-search' });
   const tableWrap = el('div', { class: 'table-wrap' });
   const tags = tagData.tags;
 
-  function cell(user, tag) {
-    let level = tag.grants[String(user.id)] || 'none';
-    const btn = el('button', { type: 'button', class: 'lvl lvl-' + level, title: t('lvl_cell_title', { user: user.username, tag: tag.name }) }, t('lvl_' + level));
+  /** who: a user, or a group (isGroup) */
+  function cell(who, tag, isGroup) {
+    const map = isGroup ? tag.group_grants : tag.grants;
+    let level = map[String(who.id)] || 'none';
+    const btn = el('button', { type: 'button', class: 'lvl lvl-' + level, title: t('lvl_cell_title', { user: isGroup ? who.name : who.username, tag: tag.name }) }, t('lvl_' + level));
     btn.addEventListener('click', async () => {
       const next = LEVELS[(LEVELS.indexOf(level) + 1) % LEVELS.length];
       btn.disabled = true;
       try {
-        await api('PUT', '/api/admin/grants', { user_id: user.id, tag: tag.name, level: next });
+        await api('PUT', '/api/admin/grants', Object.assign({ tag: tag.name, level: next }, isGroup ? { group_id: who.id } : { user_id: who.id }));
         level = next;
-        if (next === 'none') delete tag.grants[String(user.id)]; else tag.grants[String(user.id)] = next;
+        if (next === 'none') delete map[String(who.id)]; else map[String(who.id)] = next;
         btn.className = 'lvl lvl-' + level;
         btn.textContent = t('lvl_' + level);
       } catch (e) { fail(e); }
@@ -1268,14 +1721,16 @@ function adminAccess(members, tagData, reload) {
   function render() {
     const q = filter.value.trim().toLowerCase();
     const shown = tags.filter((x) => !q || x.name.includes(q));
-    if (!members.length) return fill(tableWrap, el('p', { class: 'muted pad-sm' }, t('no_members')));
+    if (!members.length && !groups.length) return fill(tableWrap, el('p', { class: 'muted pad-sm' }, t('no_members')));
     if (!tags.length) return fill(tableWrap, el('p', { class: 'muted pad-sm' }, t('no_admin_tags')));
     return fill(tableWrap, el('table', { class: 'matrix' },
       el('thead', {}, el('tr', {}, el('th', {}, t('col_tag')), el('th', { class: 'num' }, t('col_refs')),
+        groups.map((g) => el('th', { class: 'c-lvl c-group', title: t('group_n_members', { n: g.members.length }) }, '👥 ' + g.name)),
         members.map((u) => el('th', { class: 'c-lvl', title: u.full_name || u.username }, u.username, !u.active ? el('div', { class: 'muted small' }, t('disabled')) : null)),
         el('th', {}, t('col_for_all')))),
       el('tbody', {}, shown.map((x) => el('tr', {},
         el('td', {}, tagChip(x.name)), el('td', { class: 'num' }, x.refs),
+        groups.map((g) => cell(g, x, true)),
         members.map((u) => cell(u, x)),
         el('td', { class: 'nowrap' }, rowAll(x, 'read'), rowAll(x, 'write'), rowAll(x, 'none')))))));
   }
@@ -1283,15 +1738,17 @@ function adminAccess(members, tagData, reload) {
 
   const tagChecks = tags.map((x) => ({ x, box: el('input', { type: 'checkbox' }) }));
   const userChecks = members.map((u) => ({ u, box: el('input', { type: 'checkbox' }) }));
+  const groupChecks = groups.map((g) => ({ g, box: el('input', { type: 'checkbox' }) }));
   const extraTags = el('input', { placeholder: t('bulk_tags_ph') });
   const level = el('select', {}, el('option', { value: 'read' }, t('lvl_read_opt')), el('option', { value: 'write' }, t('lvl_write_opt')), el('option', { value: 'none' }, t('lvl_none_opt')));
   const bulk = el('form', { class: 'card', onsubmit: async (e) => {
     e.preventDefault();
     const tagNames = tagChecks.filter((c) => c.box.checked).map((c) => c.x.name).concat(parseTagInput(extraTags.value));
     const ids = userChecks.filter((c) => c.box.checked).map((c) => c.u.id);
-    if (!tagNames.length || !ids.length) return toast(t('choose_tag_user'), 'error');
+    const gids = groupChecks.filter((c) => c.box.checked).map((c) => c.g.id);
+    if (!tagNames.length || !(ids.length || gids.length)) return toast(t('choose_tag_user'), 'error');
     try {
-      await api('POST', '/api/admin/grants/bulk', { user_ids: ids, tags: tagNames, level: level.value });
+      await api('POST', '/api/admin/grants/bulk', { user_ids: ids, group_ids: gids, tags: tagNames, level: level.value });
       toast(t('access_updated'));
       reload();
     } catch (ex) { fail(ex); }
@@ -1299,7 +1756,8 @@ function adminAccess(members, tagData, reload) {
   el('h3', {}, t('bulk_title')),
   el('div', { class: 'bulk-grid' },
     el('div', {}, el('h4', {}, t('tags')), el('div', { class: 'checklist' }, tagChecks.length ? tagChecks.map((c) => el('label', { class: 'check-inline' }, c.box, c.x.name)) : el('span', { class: 'muted' }, t('none_word'))), extraTags),
-    el('div', {}, el('h4', {}, t('accounts')), el('div', { class: 'checklist' }, userChecks.length ? userChecks.map((c) => el('label', { class: 'check-inline' }, c.box, c.u.username + (c.u.full_name ? ` (${c.u.full_name})` : ''))) : el('span', { class: 'muted' }, t('none_word')))),
+    el('div', {}, el('h4', {}, t('accounts_groups')), el('div', { class: 'checklist' },
+      groupChecks.map((c) => el('label', { class: 'check-inline' }, c.box, '👥 ' + c.g.name)), userChecks.length ? userChecks.map((c) => el('label', { class: 'check-inline' }, c.box, c.u.username + (c.u.full_name ? ` (${c.u.full_name})` : ''))) : el('span', { class: 'muted' }, t('none_word')))),
     el('div', {}, el('h4', {}, t('access')), level, el('div', { class: 'form-actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('apply'))))));
 
   const newTag = el('input', { placeholder: t('new_tag') });
@@ -1363,7 +1821,8 @@ function adminUsers(users, reload) {
         el('td', { class: 'num' }, u.owned_refs),
         el('td', {}, u.role === 'admin' ? el('span', { class: 'muted' }, t('everything')) : grants.length
           ? grants.map(([tag, l]) => tagChip(tag + (l === 'write' ? ' ✎' : ''), { title: l === 'write' ? t('level_write_title') : t('level_read_title') }))
-          : el('span', { class: 'muted' }, t('own_refs_only'))),
+          : el('span', { class: 'muted' }, t('own_refs_only')),
+        u.groups.length ? el('div', {}, u.groups.map((g) => el('span', { class: 'group-chip small' }, '👥 ' + g))) : null),
         el('td', { class: 'nowrap' },
           el('button', { type: 'button', class: 'btn btn-xs', onclick: () => {
             const p = el('input', { type: 'text', required: true, minlength: state.config.min_password, autocomplete: 'off' });
@@ -1382,12 +1841,24 @@ function adminUsers(users, reload) {
   return [create, el('div', { class: 'card' }, el('h3', {}, t('accounts_n', { n: users.length })), el('div', { class: 'table-wrap' }, table))];
 }
 
-function adminTags(tagData, reload) {
+function adminTags(tagData, users, reload) {
+  const byId = Object.fromEntries(users.map((u) => [u.id, u]));
+  const candidates = users.filter((u) => u.role !== 'admin');
   const rows = tagData.tags.map((x) => el('tr', {},
     el('td', {}, tagChip(x.name)),
     el('td', { class: 'num' }, x.refs),
-    el('td', { class: 'num' }, Object.keys(x.grants).length),
+    el('td', { class: 'num' }, Object.keys(x.grants).length + Object.keys(x.group_grants).length),
+    el('td', {}, x.managers.length ? x.managers.map((id) => byId[id] ? el('span', { class: 'person-chip', style: `--h:${tagHue(byId[id].username)}`, title: byId[id].full_name || '' }, byId[id].username) : null)
+      : el('span', { class: 'muted' }, t('none_dash'))),
     el('td', { class: 'nowrap' },
+      el('button', { type: 'button', class: 'btn btn-xs', onclick: () => {
+        const cl = memberChecklist(candidates, x.managers);
+        modal(t('managers_of', { name: x.name }), [el('p', { class: 'hint' }, t('managers_hint')), cl.node], t('save'), async () => {
+          await api('PUT', `/api/admin/tags/${x.id}/managers`, { user_ids: cl.values() });
+          toast(t('managers_saved'));
+          reload();
+        });
+      } }, t('managers_btn')),
       el('button', { type: 'button', class: 'btn btn-xs', onclick: () => {
         const name = el('input', { value: x.name, required: true });
         modal(t('rename_tag_q', { name: x.name }), [el('label', {}, t('new_name'), name),
@@ -1407,7 +1878,7 @@ function adminTags(tagData, reload) {
     el('h3', {}, t('tags_n', { n: tagData.tags.length })),
     el('p', { class: 'muted' }, t('tags_stats', { total: tagData.total_refs, untagged: tagData.untagged_refs })),
     tagData.tags.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'users' },
-      el('thead', {}, el('tr', {}, el('th', {}, t('col_tag')), el('th', { class: 'num' }, t('col_references')), el('th', { class: 'num' }, t('col_accounts_access')), el('th', {}, ''))),
+      el('thead', {}, el('tr', {}, el('th', {}, t('col_tag')), el('th', { class: 'num' }, t('col_references')), el('th', { class: 'num' }, t('col_accounts_access')), el('th', {}, t('col_managers')), el('th', {}, ''))),
       el('tbody', {}, rows))) : el('p', { class: 'muted' }, t('no_tag_admin')));
 }
 

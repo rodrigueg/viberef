@@ -125,6 +125,55 @@ def latex_to_text(value: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_ASCII = {"ß": "ss", "æ": "ae", "Æ": "Ae", "œ": "oe", "Œ": "Oe", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L",
+          "đ": "d", "Đ": "D", "ð": "d", "þ": "th", "Þ": "Th", "ı": "i"}
+
+
+def _split_top(value: str, sep: str) -> List[str]:
+    """Split on a separator outside braces ("{Smith and Sons} and Doe" -> 2 names)."""
+    parts, depth, cur, i = [], 0, "", 0
+    low = value.lower()
+    while i < len(value):
+        c = value[i]
+        depth += (c == "{") - (c == "}")
+        if depth == 0 and low.startswith(sep, i):
+            parts.append(cur)
+            cur, i = "", i + len(sep)
+            continue
+        cur += c
+        i += 1
+    parts.append(cur)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _last_name(name: str) -> str:
+    """BibTeX name -> last name with its 'von' part: "van der Berg, Jan" / "Jan van der Berg" -> "van der Berg"."""
+    parts = _split_top(name, ",")
+    if len(parts) > 1:
+        return parts[0]
+    words = _split_top(name, " ")
+    if len(words) <= 1:
+        return name
+    # the last name starts at the first lowercase word (von part), else it is the last word
+    for i, w in enumerate(words[:-1]):
+        if w[:1].islower():
+            return " ".join(words[i:])
+    return words[-1]
+
+
+def generate_key(fields: Dict[str, str]) -> str:
+    """JabRef default key pattern [auth][year]: last name of the first author + year, e.g. Dupont2020.
+    Accents are removed and only letters and digits are kept. Empty when there is neither author nor year."""
+    raw = fields.get("author") or fields.get("editor") or ""
+    names = _split_top(raw, " and ")
+    last = latex_to_text(_last_name(names[0])) if names else ""
+    last = "".join(_ASCII.get(c, c) for c in last)
+    last = unicodedata.normalize("NFKD", last).encode("ascii", "ignore").decode()
+    last = re.sub(r"[^A-Za-z0-9]", "", last)
+    m = re.search(r"\d{4}", fields.get("year") or fields.get("date") or "")
+    return last + (m.group(0) if m else "")
+
+
 def authors_short(fields: Dict[str, str]) -> str:
     raw = fields.get("author") or fields.get("editor") or ""
     names = [n.strip() for n in re.split(r"\s+and\s+", raw, flags=re.IGNORECASE) if n.strip()]

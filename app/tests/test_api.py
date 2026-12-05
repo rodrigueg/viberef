@@ -346,3 +346,109 @@ def test_pdf_by_key():
     assert "attachment" in admin.get("/pdf/Plain2024.pdf?download=1").headers["content-disposition"]
     assert admin.get("/pdf/Nope.pdf").status_code == 404
     assert TestClient(app).get("/pdf/Plain2024.pdf").status_code == 401     # login required
+
+
+def test_collaboration():
+    admin = client("admin", "admin-password")
+    for name in ("cara", "dave", "erin"):
+        r = admin.post("/api/admin/users", json={"username": name, "password": name + "-secret1",
+                                                 "full_name": name.title()}, headers=H)
+        assert r.status_code == 200, r.text
+    ids = {u["username"]: u["id"] for u in admin.get("/api/admin/users").json()}
+    carol, dave, erin = (client(n, n + "-secret1") for n in ("cara", "dave", "erin"))
+
+    bib = "@article{Collab2024, title={Shared things}, year={2024}}\n@article{Other2024, title={Other}, year={2024}}"
+    created = carol.post("/api/refs/import-text", json={"bibtex": bib, "tags": ["reading-club"]}, headers=H).json()["created"]
+    rid = next(c["id"] for c in created if c["citekey"] == "Collab2024")
+    carol.put(f"/api/refs/{created[1]['id']}/tags", json={"tags": ["field-team"]}, headers=H)
+
+    # a group gets read access to the tag: dave sees the reference
+    g = admin.post("/api/admin/groups", json={"name": "Reading club"}, headers=H).json()["id"]
+    assert admin.post("/api/admin/groups", json={"name": "reading CLUB"}, headers=H).status_code == 409
+    admin.put(f"/api/admin/groups/{g}", json={"members": [ids["dave"]]}, headers=H)
+    assert dave.get(f"/api/refs/{rid}").status_code == 404
+    assert admin.put("/api/admin/grants", json={"group_id": g, "tag": "reading-club", "level": "read"}, headers=H).status_code == 200
+    assert dave.get(f"/api/refs/{rid}").json()["access"] == "read"
+    me = dave.get("/api/me").json()
+    assert me["groups"] == ["Reading club"] and {"tag": "reading-club", "level": "read"} in me["grants"]
+    assert "reading-club" in [x if isinstance(x, str) else x["name"] for x in dave.get("/api/tags").json()]
+    tags = {t["name"]: t for t in admin.get("/api/admin/tags").json()["tags"]}
+    assert tags["reading-club"]["group_grants"] == {str(g): "read"}
+
+    # comments: shared ones visible to readers, private notes only to their author
+    r = dave.post(f"/api/refs/{rid}/comments", json={"body": "Nice paper"}, headers=H)
+    assert r.status_code == 200 and r.json()["mine"]
+    cid = r.json()["id"]
+    carol.post(f"/api/refs/{rid}/comments", json={"body": "my own note", "private": True}, headers=H)
+    assert [c["body"] for c in carol.get(f"/api/refs/{rid}/comments").json()] == ["Nice paper", "my own note"]
+    assert [c["body"] for c in dave.get(f"/api/refs/{rid}/comments").json()] == ["Nice paper"]
+    assert erin.get(f"/api/refs/{rid}/comments").status_code == 404
+    assert carol.put(f"/api/comments/{cid}", json={"body": "edited"}, headers=H).status_code == 403
+    assert dave.put(f"/api/comments/{cid}", json={"body": "  "}, headers=H).status_code == 400
+    assert dave.put(f"/api/comments/{cid}", json={"body": "Great paper"}, headers=H).json()["body"] == "Great paper"
+
+    # news: carol sees dave's comment, not her own actions; dave sees carol's import
+    n = carol.get("/api/news").json()
+    assert n["unseen"] == 1 and n["items"][0]["kind"] == "comment" and n["items"][0]["actor"] == "dave"
+    carol.post("/api/news/seen", headers=H)
+    assert carol.get("/api/news").json()["unseen"] == 0
+    kinds = {i["kind"] for i in dave.get("/api/news").json()["items"]}
+    assert "added" in kinds
+    # erin sees nothing of a tag she has no access to
+    assert erin.get("/api/news").json()["items"] == []
+
+    # tag manager: erin manages reading-club and gives dave write access
+    tid = tags["reading-club"]["id"]
+    assert erin.put(f"/api/manage/tags/{tid}/access", json={"user_id": ids["dave"], "level": "write"}, headers=H).status_code == 403
+    admin.put(f"/api/admin/tags/{tid}/managers", json={"user_ids": [ids["erin"]]}, headers=H)
+    m = erin.get("/api/manage/tags").json()
+    assert [t["name"] for t in m["tags"]] == ["reading-club"]
+    assert set(m["directory"]["users"][0]) == {"id", "username", "full_name"}  # no e-mail, no role
+    assert erin.get(f"/api/refs/{rid}").json()["access"] == "write"  # a manager can write
+    assert erin.put(f"/api/manage/tags/{tid}/access", json={"user_id": ids["dave"], "level": "write"}, headers=H).status_code == 200
+    assert dave.get(f"/api/refs/{rid}").json()["access"] == "write"
+    other = tags["field-team"]["id"]
+    assert erin.put(f"/api/manage/tags/{other}/access", json={"user_id": ids["dave"], "level": "read"}, headers=H).status_code == 403
+    assert dave.get("/api/manage/tags").json() == {"tags": [], "directory": {}}
+
+    # export links: secret URL, follows the creator's rights, expiry
+    link = dave.post("/api/export-links", json={"name": "club", "tags": ["reading-club"], "days": 7}, headers=H).json()
+    assert link["expires_at"] and not link["expired"]
+    anon = TestClient(app)
+    r = anon.get(link["url"])
+    assert r.status_code == 200 and "Collab2024" in r.text and "Other2024" not in r.text
+    perm = dave.post("/api/export-links", json={"tags": []}, headers=H).json()
+    assert perm["expires_at"] is None
+    assert dave.post("/api/export-links", json={"days": 0}, headers=H).status_code == 400
+    assert anon.get("/export/nope.bib").status_code == 404
+    from biblio import db as dbm
+    with dbm.connect() as conn:
+        conn.execute("UPDATE export_links SET expires_at = '2000-01-01 00:00:00' WHERE id = ?", (link["id"],))
+    assert anon.get(link["url"]).status_code == 410
+    assert len(dave.get("/api/export-links").json()) == 2
+    dave.delete(f"/api/export-links/{perm['id']}", headers=H)
+    assert anon.get(perm["url"]).status_code == 404
+
+    # removing dave from the group and the grant: he loses access
+    erin.put(f"/api/manage/tags/{tid}/access", json={"user_id": ids["dave"], "level": "none"}, headers=H)
+    admin.put(f"/api/admin/groups/{g}", json={"members": []}, headers=H)
+    assert dave.get(f"/api/refs/{rid}").status_code == 404
+
+    # merging tags keeps group grants and managers
+    admin.put(f"/api/admin/tags/{other}", json={"name": "reading-club"}, headers=H)
+    t = {t["name"]: t for t in admin.get("/api/admin/tags").json()["tags"]}["reading-club"]
+    assert t["managers"] == [ids["erin"]] and t["group_grants"] == {str(g): "read"}
+
+
+def test_jabref_keys():
+    from biblio.bibtex import generate_key
+    assert generate_key({"author": "Dupont, Jean and Martin, Anne", "year": "2020"}) == "Dupont2020"
+    assert generate_key({"author": "José Pérez-García", "date": "2018-05-01"}) == "PerezGarcia2018"
+    assert generate_key({"author": "M{\\\"u}ller, Hans", "year": "2021"}) == "Muller2021"
+    assert generate_key({"author": "{World Health Organization}", "year": "2022"}) == "WorldHealthOrganization2022"
+    assert generate_key({"title": "no author"}) == ""
+    # taken keys get a, b, c… like JabRef
+    admin = client("admin", "admin-password")
+    bib = "\n".join("@misc{Same2030, title={T%d}}" % i for i in range(3))
+    keys = [c["citekey"] for c in admin.post("/api/refs/import-text", json={"bibtex": bib}, headers=H).json()["created"]]
+    assert keys == ["Same2030", "Same2030a", "Same2030b"]
