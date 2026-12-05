@@ -1,0 +1,136 @@
+# VibeRef
+
+Self-hosted shared bibliography: BibTeX references, tags, PDFs, accounts, and access rights per tag. It runs as one small container (Python + SQLite) on a Raspberry Pi (arm64) or a PC (amd64). The interface is available in English and French, with a light, dark (VS Code "Dark Modern") or automatic theme.
+
+## Install
+
+```bash
+cd viberef                     # the project folder
+mkdir -p data references       # create the folders yourself, owned by your user (uid 1000 by default)
+docker compose up -d --build
+docker compose logs viberef | grep "Admin account"   # username + password generated at first start
+```
+
+Then open `http://<pi-address>:8000`, log in as `admin`, and change the password in **My account**.
+
+The generated password is printed **only once**, at the very first start (when the database has no administrator yet). If `VIBEREF_ADMIN_PASSWORD` is set in `.env`, that password is used instead and nothing is printed. Lost the password? Reset it:
+
+```bash
+docker compose exec viberef python -m biblio.reset_password            # prints a new random password for "admin"
+docker compose exec viberef python -m biblio.reset_password alice 'a-new-password'
+```
+
+The build takes about a minute on a Pi 4 or 5. Every dependency exists as a prebuilt arm64 package, so nothing is compiled.
+
+To change the settings: `cp .env.example .env`, edit `.env`, then run `docker compose up -d` again.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VIBEREF_PORT` | `8000` | port published on the host |
+| `VIBEREF_DATA_PATH` | `./data` | host folder for the database |
+| `VIBEREF_REFERENCES_PATH` | `./references` | host folder for `library.bib` and the PDFs |
+| `PUID` / `PGID` | `1000` | user running the app (`id -u` / `id -g` on the Pi); it must be able to write in both folders |
+| `VIBEREF_ADMIN_USER` | `admin` | name of the first administrator |
+| `VIBEREF_ADMIN_PASSWORD` | *(empty)* | only used when no active administrator exists. Empty = random password printed in the logs |
+| `VIBEREF_ALLOW_REGISTRATION` | `false` | `true` = anybody can create an account from the login page |
+| `VIBEREF_MAX_PDF_MB` | `250` | maximum size of a PDF |
+| `VIBEREF_DOI_LOOKUP` | `true` | add references by DOI through doi.org |
+| `VIBEREF_SECURE_COOKIES` | `false` | set to `true` behind an HTTPS reverse proxy |
+
+## Files on the Pi
+
+There is no Docker volume: everything is in plain folders next to `docker-compose.yml`, so `docker compose down && docker compose up -d` keeps all the data.
+
+```
+viberef/
+├── data/
+│   └── viberef.sqlite        # accounts, tags, access rights, read marks (the source of truth)
+└── references/
+    ├── library.bib           # every reference, rewritten after each change
+    └── pdf/
+        ├── Dupont2020.pdf    # PDFs named after the BibTeX key
+        └── …
+```
+
+- **`references/library.bib`** is a read-only copy of the whole library, compatible with JabRef: the tags are in `groups`, and the PDF is linked with `file = {:pdf/<key>.pdf:PDF}`. You can open it directly in JabRef, or use it in LaTeX. It is rewritten about one second after each change, so edits made in this file are lost: edit the references in VibeRef.
+- **`references/pdf/`** holds the PDFs, named after the BibTeX key (`<key>-<id>.pdf` if two keys give the same file name). When a key changes, its PDF is renamed.
+- The app runs as `PUID:PGID` (1000:1000 by default), never as root, so the files it writes belong to that user. **Create the two folders before the first start** (`mkdir -p data references`). If Docker creates them for you, they belong to root and the app cannot write in them: fix it with `sudo chown -R 1000:1000 data references` (or your own `id -u`:`id -g`). The `pdf/` sub-folder is created by the app.
+
+To put the references somewhere else (a NAS share, for example), set `VIBEREF_REFERENCES_PATH=/mnt/nas/viberef/references` in `.env`; that folder must be writable by `PUID:PGID` too.
+
+**Backup**: stop the app (`docker compose stop`), copy `data/` and `references/`, then start it again (`docker compose start`). To back up without stopping:
+
+```bash
+docker compose exec viberef python -c "import sqlite3; s=sqlite3.connect('/data/viberef.sqlite'); d=sqlite3.connect('/data/backup.sqlite'); s.backup(d)"
+tar czf viberef-backup.tgz data/backup.sqlite references
+```
+
+### Coming from an earlier version (Docker volume)
+
+Earlier versions kept the data in the Docker volume `biblio_biblio-data`. To move it to the folders:
+
+```bash
+docker compose down
+mkdir -p data references
+docker run --rm -v biblio_biblio-data:/from -v "$PWD/data":/to alpine cp -a /from/. /to/
+sudo chown -R 1000:1000 data references    # the copy belongs to root; use your PUID:PGID
+docker compose up -d --build
+```
+
+At start, VibeRef renames `biblio.sqlite` to `viberef.sqlite`, and moves the old `data/pdf/<id>.pdf` files to `references/pdf/<key>.pdf`. Once everything is checked, the volume can be removed with `docker volume rm biblio_biblio-data`.
+
+## Features
+
+- **Add references**: import a `.bib` file (JabRef, Zotero, Mendeley…), paste BibTeX, or give a DOI. The tags you type are applied to the whole batch. Duplicates (same DOI) are skipped, and a key that is already used is renamed (`key-2`).
+- **Import PDFs** (on the *Add* page): drop or choose several PDFs at once; each one is attached to the reference whose BibTeX key is the file name (`Dupont2020.pdf` → `Dupont2020`, case ignored; the file-name form of keys with special characters is accepted too, e.g. `Smith_2020_a.pdf` → `Smith:2020/a`). A preview shows the match and status of each file before sending; references that already have a PDF are skipped unless "replace existing PDFs" is ticked.
+- **List**:
+  - columns Read, PDF, **Link**, Year, Authors, Title, Tags, Key, **Added by** and date added. The link opens the DOI, or the `url` field when there is no DOI;
+  - the **Columns** menu chooses which columns are shown (the title always is);
+  - **Per page** (10, 25, 50, 100 or 200), below the table;
+  - these two settings are kept per browser;
+  - full-text search, which also covers the name of the person who added the reference;
+  - filter on one or several tags (*at least one* or *all*), plus "untagged", "with PDF" and "unread only";
+  - sort by clicking the column headers.
+- **Read / unread**: one checkbox per reference, **personal to each account**: what you tick is only visible to you. It can be ticked in the list, on the reference page, or for a batch.
+- **Batch actions**: check references (the header box checks every reference displayed, on all pages), then tag, untag, mark read or unread, export or delete them at once. Deleting only affects the references you added (all of them for an admin), and also removes their PDFs.
+- **`.bib` export**: of what is displayed, or only of the checked references. Entries used as `crossref` are added when you can access them.
+- **Tags ↔ `groups` field**: like in JabRef, the tags of a reference are written in its BibTeX as `groups = {conference, review}`, in exports and on the reference page. When importing, a `groups` field becomes tags. On the reference page, editing the `groups` line of the BibTeX changes the tags; removing the line leaves them unchanged.
+- **Tag menus**: wherever tags are assigned or removed (reference page, batch action, import forms), a framed drop-down like the language / theme menus lists the existing tags with their colours; type to filter it or to create a new tag (Enter).
+- **Reference page**: its address is `#/ref/<BibTeX key>` (e.g. `http://pi:8000/#/ref/Dupont2020`), so it can be bookmarked or shared; it follows a key change. Read checkbox, tags, PDF (open, preview inside the page, download, replace by drag and drop, delete), BibTeX (copy, edit), delete.
+- **Administration**:
+  - **Access by tag**: a tag × account grid where each cell goes from "—" to "Read" then "Write". Buttons apply a level to every account at once, and a form handles *several tags × several accounts*.
+  - **Accounts**: create (with a generated password), role, enable or disable, new password, delete.
+  - **Tags**: rename, merge (by renaming to an existing name, which keeps the access rights), delete.
+- **Language**: drop-down menu 🌐 at the top right. *Auto* (the default) follows the language of the system or browser, and falls back to English when VibeRef does not have it. Server error messages follow the chosen language too.
+- **Theme**: drop-down menu next to it, with *Auto* (follows the system), *Light* or *Dark*. The dark theme uses the VS Code "Dark Modern" colors. Both choices are kept per browser.
+
+## Who sees what
+
+| | view, download, export | edit BibTeX, tags, PDF | delete the reference |
+|---|---|---|---|
+| administrator | all | all | all |
+| the person who added it | own references | own references | own references |
+| tag with **Read** | ✓ | – | – |
+| tag with **Write** | ✓ | ✓ | – |
+
+A reference you cannot access answers "not found", as if it did not exist. The server enforces this rule on the whole API. Adding a tag to a reference shares it with the accounts that have access to that tag. The Read checkbox only needs read access.
+
+The `references/library.bib` file on the Pi contains every reference, whatever the access rights: only give access to that folder to people who may see the whole library.
+
+## Adding a language
+
+- **Interface**: copy the `en` block of `app/static/i18n.js`, translate the strings, and add the block under its code (e.g. `es`). The language menu offers it right away, and *Auto* picks it for systems in that language.
+- **Server messages**: do the same in `app/biblio/i18n.py`. A missing key is shown in English.
+
+## API
+
+The JSON API is documented at `/api/docs`. Requests that change something must send the header `X-Requested-With: viberef`. Export can be scripted with the session cookie: `GET /api/export?tag=gnn&tag=phd&match=all`.
+
+## Development
+
+```bash
+cd app
+pip install -r requirements.txt pytest httpx
+VIBEREF_DATA_DIR=./data VIBEREF_REFERENCES_DIR=./references uvicorn biblio.main:app --reload
+pytest
+```

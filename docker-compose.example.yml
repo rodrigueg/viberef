@@ -1,0 +1,23 @@
+services:
+  viberef:
+    build: .
+    image: viberef:latest
+    container_name: viberef
+    restart: unless-stopped
+    # runs as this uid:gid, which must be able to write in the two folders below (see README)
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${VIBEREF_PORT:-8000}:8000"        # web interface: http://<pi-address>:8000
+    environment:
+      VIBEREF_ADMIN_USER: ${VIBEREF_ADMIN_USER:-admin}
+      # empty = random password, generated at first start and printed in the logs
+      VIBEREF_ADMIN_PASSWORD: ${VIBEREF_ADMIN_PASSWORD:-}
+      VIBEREF_ALLOW_REGISTRATION: ${VIBEREF_ALLOW_REGISTRATION:-false}
+      VIBEREF_MAX_PDF_MB: ${VIBEREF_MAX_PDF_MB:-250}
+      VIBEREF_DOI_LOOKUP: ${VIBEREF_DOI_LOOKUP:-true}
+      VIBEREF_SECURE_COOKIES: ${VIBEREF_SECURE_COOKIES:-false}
+    volumes:
+      # plain folders next to this file (no Docker volume): they survive `docker compose down`.
+      # Create them before the first start: mkdir -p data references
+      - ${VIBEREF_DATA_PATH:-./data}:/data                    # SQLite database: accounts, tags, access rights, read marks
+      - ${VIBEREF_REFERENCES_PATH:-./references}:/references  # library.bib + pdf/<key>.pdf

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>VibeRef</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='3' width='7' height='26' rx='1.5' fill='%23155e63'/%3E%3Crect x='13' y='6' width='6' height='23' rx='1.5' fill='%2328a49a'/%3E%3Crect x='21' y='4' width='7' height='25' rx='1.5' transform='rotate(8 24 16)' fill='%23e0a43a'/%3E%3C/svg%3E">
+  <script>
+    // chosen theme (light / dark), otherwise the system's — applied before rendering to avoid a flash
+    try {
+      var th = localStorage.getItem('viberef-theme') || localStorage.getItem('biblio-theme');
+      if (th === 'light' || th === 'dark') document.documentElement.dataset.theme = th;
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar" id="topbar" hidden>
+    <a class="brand" href="#/">
+      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="3" width="7" height="26" rx="1.5" fill="#155e63"/><rect x="13" y="6" width="6" height="23" rx="1.5" fill="#28a49a"/><rect x="21" y="4" width="7" height="25" rx="1.5" transform="rotate(8 24 16)" fill="#e0a43a"/></svg>
+      VibeRef
+    </a>
+    <nav>
+      <a href="#/" data-nav="list"></a>
+      <a href="#/add" data-nav="add"></a>
+      <a href="#/admin" data-nav="admin" id="nav-admin" hidden></a>
+    </nav>
+    <div class="topbar-user">
+      <span id="prefs-slot" class="prefs"></span>
+      <a href="#/account" data-nav="account" id="nav-user"></a>
+      <button type="button" class="btn btn-ghost btn-sm" id="logout"></button>
+    </div>
+  </header>
+  <main id="view" class="view"></main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

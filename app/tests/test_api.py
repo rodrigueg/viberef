@@ -1,0 +1,332 @@
+import os
+import tempfile
+
+DATA = tempfile.mkdtemp()
+REFS = tempfile.mkdtemp()
+os.environ["VIBEREF_DATA_DIR"] = DATA
+os.environ["VIBEREF_REFERENCES_DIR"] = REFS
+os.environ["VIBEREF_ADMIN_USER"] = "admin"
+os.environ["VIBEREF_ADMIN_PASSWORD"] = "admin-password"
+os.environ["BIBLIO_ALLOW_REGISTRATION"] = "true"
+os.environ["BIBLIO_MAX_PDF_MB"] = "1"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from biblio import storage  # noqa: E402
+from biblio.main import app  # noqa: E402
+
+H = {"X-Requested-With": "viberef"}
+
+BIB = r"""
+@article{Dupont2020,
+  author = {Dupont, Jean and M{\"u}ller, Fran{\c c}ois},
+  title = {A {GNN} approach to leptospirosis},
+  journal = {Journal of Tests}, year = 2020, doi = {10.1000/abc},
+}
+@inproceedings{Martin2021, author = {Martin, Anne}, title = {Graphs everywhere},
+  crossref = {Proc2021}, year = {2021}}
+@proceedings{Proc2021, title = {Proceedings of Things}, year = {2021}}
+"""
+
+PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+
+
+def client(username=None, password=None):
+    c = TestClient(app)
+    c.__enter__()  # run startup
+    if username:
+        r = c.post("/api/login", json={"username": username, "password": password}, headers=H)
+        assert r.status_code == 200, r.text
+    return c
+
+
+def test_full_flow():
+    admin = client("admin", "admin-password")
+
+    # CSRF header required
+    assert admin.post("/api/logout").status_code == 403
+
+    # accounts
+    for name in ("alice", "bob"):
+        r = admin.post("/api/admin/users", json={"username": name, "password": name + "-secret1"}, headers=H)
+        assert r.status_code == 200, r.text
+    users = {u["username"]: u for u in admin.get("/api/admin/users").json()}
+    alice_id, bob_id = users["alice"]["id"], users["bob"]["id"]
+    assert admin.post("/api/admin/users", json={"username": "alice", "password": "xxxxxxxxx"}, headers=H).status_code == 409
+
+    alice = client("alice", "alice-secret1")
+    bob = client("bob", "bob-secret1")
+
+    # alice imports a .bib with tags
+    r = alice.post("/api/refs/import", files={"file": ("x.bib", BIB.encode(), "text/plain")},
+                   data={"tags": "Lepto, thesis"}, headers=H)
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert len(res["created"]) == 3 and not res["errors"]
+    ids = {c["citekey"]: c["id"] for c in res["created"]}
+
+    # duplicate DOI is skipped, duplicate key renamed
+    r = alice.post("/api/refs/import-text", json={"bibtex": BIB, "tags": []}, headers=H).json()
+    assert len(r["skipped"]) == 1 and len(r["created"]) == 2
+    assert all(c["renamed"] for c in r["created"])
+
+    refs = alice.get("/api/refs").json()
+    assert len(refs) == 5
+    d = next(x for x in refs if x["citekey"] == "Dupont2020")
+    assert d["tags"] == ["lepto", "thesis"] and d["authors"] == "Jean Dupont; François Müller"
+    assert d["access"] == "owner"
+
+    # only Dupont2020 keeps the shared tags
+    for key in ("Martin2021", "Proc2021"):
+        assert alice.put(f"/api/refs/{ids[key]}/tags", json={"tags": ["other"]}, headers=H).status_code == 200
+
+    # bob sees nothing, hidden refs answer 404
+    assert bob.get("/api/refs").json() == []
+    assert bob.get(f"/api/refs/{ids['Dupont2020']}").status_code == 404
+    assert bob.get(f"/api/refs/{ids['Dupont2020']}/pdf").status_code == 404
+
+    # admin gives bob read access to "lepto"
+    assert admin.put("/api/admin/grants", json={"user_id": bob_id, "tag": "LEPTO", "level": "read"}, headers=H).status_code == 200
+    seen = bob.get("/api/refs").json()
+    assert [x["citekey"] for x in seen] == ["Dupont2020"] and seen[0]["access"] == "read"
+    rid = ids["Dupont2020"]
+    assert bob.put(f"/api/refs/{rid}/tags", json={"tags": ["x"]}, headers=H).status_code == 403
+    assert bob.delete(f"/api/refs/{rid}", headers=H).status_code == 403
+
+    # PDF: alice uploads, bob reads, junk refused, size limit
+    assert alice.put(f"/api/refs/{rid}/pdf", files={"file": ("a.txt", b"hello", "text/plain")}, headers=H).status_code == 400
+    assert alice.put(f"/api/refs/{rid}/pdf", files={"file": ("big.pdf", PDF + b"0" * 1_100_000, "application/pdf")}, headers=H).status_code == 413
+    r = alice.put(f"/api/refs/{rid}/pdf", files={"file": ("paper.pdf", PDF, "application/pdf")}, headers=H)
+    assert r.status_code == 200, r.text
+    r = bob.get(f"/api/refs/{rid}/pdf")
+    assert r.status_code == 200 and r.content == PDF and r.headers["content-type"] == "application/pdf"
+    assert "attachment" in bob.get(f"/api/refs/{rid}/pdf?download=1").headers["content-disposition"]
+    assert bob.delete(f"/api/refs/{rid}/pdf", headers=H).status_code == 403
+
+    # write access through bulk grant on several tags
+    r = admin.post("/api/admin/grants/bulk", json={"user_ids": [bob_id], "tags": ["thesis", "new-topic"], "level": "write"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert bob.put(f"/api/refs/{rid}/tags", json={"tags": ["lepto", "thesis", "gnn"]}, headers=H).json()["tags"] == ["gnn", "lepto", "thesis"]
+    edited = bob.get(f"/api/refs/{rid}").json()["bibtex"].replace("A {GNN} approach", "A better {GNN} approach")
+    r = bob.put(f"/api/refs/{rid}/bibtex", json={"bibtex": edited}, headers=H)
+    assert r.status_code == 200 and r.json()["title"].startswith("A better GNN"), r.text
+    assert bob.delete(f"/api/refs/{rid}", headers=H).status_code == 403  # only owner/admin
+
+    # key clash on edit
+    clash = edited.replace("@article{Dupont2020", "@article{Martin2021")
+    assert bob.put(f"/api/refs/{rid}/bibtex", json={"bibtex": clash}, headers=H).status_code in (404, 409)
+
+    # export: filtered ids, crossref parent added, hidden ids ignored
+    r = alice.post("/api/export", json={"ids": [ids["Martin2021"]]}, headers=H)
+    assert r.status_code == 200
+    text = r.text
+    assert "@inproceedings{Martin2021," in text and "@proceedings{Proc2021," in text
+    r = bob.post("/api/export", json={"ids": [ids["Martin2021"], rid]}, headers=H).text
+    assert "Martin2021" not in r and "Dupont2020" in r
+    r = alice.get("/api/export", params={"tag": ["lepto", "thesis"], "match": "all"})
+    assert r.text.count("\n@") == 1 and "Dupont2020" in r.text
+
+    # bulk tags
+    r = alice.post("/api/refs/bulk-tags", json={"ids": list(ids.values()), "add": ["batch"], "remove": ["thesis"]}, headers=H).json()
+    assert r == {"changed": 3, "refused": 0}
+    assert bob.post("/api/refs/bulk-tags", json={"ids": [ids["Martin2021"]], "add": ["x"]}, headers=H).json()["refused"] == 1
+
+    # tags list
+    names = [t["name"] for t in bob.get("/api/tags").json()]
+    assert "lepto" in names and "new-topic" in names and "batch" in names
+
+    # admin: rename/merge tag keeps rights
+    tags = {t["name"]: t for t in admin.get("/api/admin/tags").json()["tags"]}
+    r = admin.put(f"/api/admin/tags/{tags['gnn']['id']}", json={"name": "lepto"}, headers=H).json()
+    assert r["merged"] is True
+    tags = {t["name"]: t for t in admin.get("/api/admin/tags").json()["tags"]}
+    assert "gnn" not in tags and tags["lepto"]["grants"][str(bob_id)] == "read"
+
+    # revoke -> bob loses access
+    admin.post("/api/admin/grants/bulk", json={"user_ids": [bob_id], "tags": ["lepto", "thesis", "batch", "new-topic"], "level": "none"}, headers=H)
+    assert bob.get("/api/refs").json() == []
+
+    # deactivate bob -> session dropped
+    assert admin.put(f"/api/admin/users/{bob_id}", json={"active": False}, headers=H).status_code == 200
+    assert bob.get("/api/me").status_code == 401
+    assert TestClient(app).post("/api/login", json={"username": "bob", "password": "bob-secret1"}, headers=H).status_code == 401
+
+    # last admin protections
+    admin_id = users["admin"]["id"]
+    assert admin.put(f"/api/admin/users/{admin_id}", json={"role": "user"}, headers=H).status_code == 409
+    assert admin.delete(f"/api/admin/users/{admin_id}", headers=H).status_code == 409
+    assert alice.get("/api/admin/users").status_code == 403
+
+    # password change
+    assert alice.put("/api/me/password", json={"current": "wrong", "new": "whatever123"}, headers=H).status_code == 400
+    assert alice.put("/api/me/password", json={"current": "alice-secret1", "new": "alice-secret2"}, headers=H).status_code == 200
+    client("alice", "alice-secret2")
+
+    # delete reference removes the PDF file
+    assert alice.delete(f"/api/refs/{rid}", headers=H).status_code == 200
+    assert "Dupont2020.pdf" not in os.listdir(os.path.join(REFS, "pdf"))
+
+    # deleting alice keeps her references (visible to admin)
+    alice_refs = len(admin.get("/api/refs").json())
+    assert admin.delete(f"/api/admin/users/{alice_id}", headers=H).status_code == 200
+    assert len(admin.get("/api/refs").json()) == alice_refs
+
+
+def test_registration_and_throttle():
+    c = client()
+    r = c.post("/api/register", json={"username": "carol", "password": "carol-pass1"}, headers=H)
+    assert r.status_code == 200 and r.json()["role"] == "user"
+    assert c.get("/api/refs").json() == []
+    t = TestClient(app)
+    codes = [t.post("/api/login", json={"username": "carol", "password": "bad"}, headers=H).status_code for _ in range(9)]
+    assert codes[-1] == 429
+
+
+def test_bad_bibtex():
+    c = client("admin", "admin-password")
+    r = c.post("/api/refs/import-text", json={"bibtex": "not bibtex at all"}, headers=H)
+    assert r.status_code == 400
+    r = c.post("/api/refs/import-text", json={"bibtex": "@article{bad key, title={x}}"}, headers=H)
+    assert r.status_code in (200, 400)
+
+
+def test_bulk_delete():
+    admin = client("admin", "admin-password")
+    admin.post("/api/admin/users", json={"username": "dan", "password": "dan-secret1"}, headers=H)
+    admin.post("/api/admin/users", json={"username": "eve", "password": "eve-secret1"}, headers=H)
+    dan, eve = client("dan", "dan-secret1"), client("eve", "eve-secret1")
+    bib = "@misc{d1, title={a}}\n@misc{d2, title={b}}\n@misc{d3, title={c}}"
+    ids = [c["id"] for c in dan.post("/api/refs/import-text", json={"bibtex": bib, "tags": ["shared-del"]}, headers=H).json()["created"]]
+    dan.put(f"/api/refs/{ids[0]}/pdf", files={"file": ("p.pdf", PDF, "application/pdf")}, headers=H)
+    eve_id = next(u["id"] for u in admin.get("/api/admin/users").json() if u["username"] == "eve")
+    admin.put("/api/admin/grants", json={"user_id": eve_id, "tag": "shared-del", "level": "write"}, headers=H)
+    # eve can write but not delete
+    assert eve.post("/api/refs/bulk-delete", json={"ids": ids}, headers=H).json()["deleted"] == 0
+    r = dan.post("/api/refs/bulk-delete", json={"ids": ids[:2] + [999999]}, headers=H).json()
+    assert r["deleted"] == 2 and r["refused"] == 1
+    assert "d1.pdf" not in os.listdir(os.path.join(REFS, "pdf"))
+    assert [x["id"] for x in dan.get("/api/refs").json()] == [ids[2]]
+
+
+def test_read_flag_is_per_user():
+    admin = client("admin", "admin-password")
+    admin.post("/api/admin/users", json={"username": "fred", "password": "fred-secret1"}, headers=H)
+    fred = client("fred", "fred-secret1")
+    rid = fred.post("/api/refs/import-text", json={"bibtex": "@misc{readme1, title={r}}", "tags": []}, headers=H).json()["created"][0]["id"]
+    assert fred.get(f"/api/refs/{rid}").json()["read"] is False
+    assert fred.put(f"/api/refs/{rid}/read", json={"read": True}, headers=H).status_code == 200
+    assert next(r for r in fred.get("/api/refs").json() if r["id"] == rid)["read"] is True
+    assert next(r for r in admin.get("/api/refs").json() if r["id"] == rid)["read"] is False   # personal to each account
+    assert next(r for r in fred.get("/api/refs").json() if r["id"] == rid)["owner"] == "fred"
+    fred.put(f"/api/refs/{rid}/read", json={"read": False}, headers=H)
+    assert fred.get(f"/api/refs/{rid}").json()["read"] is False
+
+
+def test_bulk_read_and_i18n():
+    admin = client("admin", "admin-password")
+    ids = [c["id"] for c in admin.post("/api/refs/import-text", json={"bibtex": "@misc{br1, title={a}}\n@misc{br2, title={b}}", "tags": []}, headers=H).json()["created"]]
+    assert admin.post("/api/refs/bulk-read", json={"ids": ids + [999999], "read": True}, headers=H).json()["changed"] == 2
+    assert all(r["read"] for r in admin.get("/api/refs").json() if r["id"] in ids)
+    admin.post("/api/refs/bulk-read", json={"ids": ids[:1], "read": False}, headers=H)
+    assert [r["read"] for r in admin.get("/api/refs").json() if r["id"] in ids] == [True, False]  # newest first
+    # messages follow X-Lang, then Accept-Language
+    c = TestClient(app)
+    bad = {"username": "nobody", "password": "x"}
+    assert c.post("/api/login", json=bad, headers={**H, "X-Lang": "en"}).json()["detail"] == "Wrong username or password"
+    assert c.post("/api/login", json=bad, headers={**H, "Accept-Language": "fr-FR,fr;q=0.9"}).json()["detail"].startswith("Identifiant")
+    r = admin.post("/api/refs/import-text", json={"bibtex": "@article{k1, title={x}}\n@article{k1, title={y}}"}, headers={**H, "X-Lang": "en"}).json()
+    assert len(r["created"]) == 2 and r["created"][1]["renamed"]
+    r = admin.post("/api/refs/import-text", json={"bibtex": "nothing here"}, headers={**H, "X-Lang": "en"}).json()
+    assert r["detail"] == "No BibTeX entry found"
+    assert c.post("/api/logout").json()["detail"].startswith("Missing")
+
+
+def test_groups_field_like_jabref():
+    admin = client("admin", "admin-password")
+    bib = "@article{grp1, title={With groups}, groups={Conference, PhD}}"
+    r = admin.post("/api/refs/import-text", json={"bibtex": bib, "tags": ["review"]}, headers=H).json()
+    rid = r["created"][0]["id"]
+    ref = admin.get(f"/api/refs/{rid}").json()
+    assert ref["tags"] == ["conference", "phd", "review"]
+    assert "groups" not in ref["fields"]                      # stored as tags, not as a field
+    assert "groups = {conference, phd, review}" in ref["bibtex"]
+    text = admin.post("/api/export", json={"ids": [rid]}, headers=H).text
+    assert "groups = {conference, phd, review}" in text
+    # editing the groups line changes the tags
+    edited = ref["bibtex"].replace("{conference, phd, review}", "{phd, workshop}")
+    assert admin.put(f"/api/refs/{rid}/bibtex", json={"bibtex": edited}, headers=H).json()["tags"] == ["phd", "workshop"]
+    # without a groups line the tags are kept
+    no_groups = "\n".join(l for l in edited.splitlines() if not l.strip().startswith("groups"))
+    assert admin.put(f"/api/refs/{rid}/bibtex", json={"bibtex": no_groups}, headers=H).json()["tags"] == ["phd", "workshop"]
+
+
+def test_link_prefers_doi():
+    admin = client("admin", "admin-password")
+    bib = ("@misc{lk1, title={a}, url={https://example.org/a}, doi={10.1000/xyz}}\n"
+           "@misc{lk2, title={b}, url={https://example.org/b}}\n@misc{lk3, title={c}, url={javascript:alert(1)}}")
+    admin.post("/api/refs/import-text", json={"bibtex": bib}, headers=H)
+    links = {r["citekey"]: r["link"] for r in admin.get("/api/refs").json() if r["citekey"].startswith("lk")}
+    assert links == {"lk1": "https://doi.org/10.1000/xyz", "lk2": "https://example.org/b", "lk3": None}
+
+
+def test_files_on_disk():
+    """references/pdf/<key>.pdf and references/library.bib (JabRef style, with groups and file)."""
+    admin = client("admin", "admin-password")
+    r = admin.post("/api/refs/import-text", json={"bibtex": "@article{Disk2024, title={On disk}, year={2024}}", "tags": ["phd"]}, headers=H).json()
+    rid = r["created"][0]["id"]
+    assert admin.put(f"/api/refs/{rid}/pdf", files={"file": ("x.pdf", PDF, "application/pdf")}, headers=H).status_code == 200
+    assert open(os.path.join(REFS, "pdf", "Disk2024.pdf"), "rb").read() == PDF
+    storage.flush_library()
+    lib = open(os.path.join(REFS, "library.bib"), encoding="utf-8").read()
+    assert "@article{Disk2024," in lib and "groups = {phd}" in lib and "file   = {:pdf/Disk2024.pdf:PDF}" in lib
+    # key change renames the PDF
+    bib = admin.get(f"/api/refs/{rid}").json()["bibtex"].replace("Disk2024", "Disk2025")
+    assert admin.put(f"/api/refs/{rid}/bibtex", json={"bibtex": bib}, headers=H).status_code == 200
+    files = os.listdir(os.path.join(REFS, "pdf"))
+    assert "Disk2025.pdf" in files and "Disk2024.pdf" not in files
+    assert admin.get(f"/api/refs/{rid}/pdf").content == PDF
+    # delete removes the file and the entry from library.bib
+    admin.delete(f"/api/refs/{rid}", headers=H)
+    storage.flush_library()
+    assert "Disk2025.pdf" not in os.listdir(os.path.join(REFS, "pdf"))
+    assert "Disk2025" not in open(os.path.join(REFS, "library.bib"), encoding="utf-8").read()
+
+
+def test_migrate_old_pdf_location():
+    from biblio import db
+    conn = db.connect()
+    try:
+        cur = conn.execute("INSERT INTO refs (citekey, entry_type, fields, pdf_size, pdf_name) VALUES ('Old2019', 'misc', '{}', 10, 'o.pdf')")
+        old_dir = os.path.join(DATA, "pdf")
+        os.makedirs(old_dir, exist_ok=True)
+        with open(os.path.join(old_dir, f"{cur.lastrowid}.pdf"), "wb") as f:
+            f.write(PDF)
+        storage.migrate_old_pdfs(conn)
+        assert conn.execute("SELECT pdf_file FROM refs WHERE id = ?", (cur.lastrowid,)).fetchone()["pdf_file"] == "Old2019.pdf"
+        assert os.path.isfile(os.path.join(REFS, "pdf", "Old2019.pdf")) and not os.path.isdir(old_dir)
+    finally:
+        conn.close()
+
+
+def test_index_versioned_assets_and_reset_password(capsys):
+    c = client()
+    html = c.get("/").text
+    assert "/static/style.css?v=" in html and "/static/app.js?v=" in html
+    assert c.get("/static/style.css").headers["cache-control"] == "no-cache"
+    from biblio import reset_password
+    assert reset_password.main(["x", "admin", "brand-new-pass"]) == 0
+    assert "brand-new-pass" in capsys.readouterr().out
+    client("admin", "brand-new-pass")
+    reset_password.main(["x", "admin", "admin-password"])
+    assert reset_password.main(["x", "nobody"]) == 1
+
+
+def test_get_by_key():
+    admin = client("admin", "admin-password")
+    admin.post("/api/refs/import-text", json={"bibtex": "@misc{Key:With/Slash-2024, title={Slashy}}"}, headers=H)
+    r = admin.get("/api/refs/by-key/Key%3AWith%2FSlash-2024")
+    assert r.status_code == 200 and r.json()["title"] == "Slashy"
+    assert admin.get("/api/refs/by-key/key:with/slash-2024").json()["citekey"] == "Key:With/Slash-2024"  # case-insensitive
+    assert admin.get("/api/refs/by-key/Nope").status_code == 404
+    admin.post("/api/admin/users", json={"username": "zed", "password": "zed-secret1"}, headers=H)
+    assert client("zed", "zed-secret1").get("/api/refs/by-key/Key%3AWith%2FSlash-2024").status_code == 404  # hidden

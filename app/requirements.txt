@@ -1,0 +1,4 @@
+fastapi>=0.115,<0.116
+uvicorn>=0.32,<0.33
+python-multipart>=0.0.18,<0.1
+bibtexparser>=1.4.3,<2
