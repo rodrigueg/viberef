@@ -394,6 +394,11 @@ def test_collaboration():
     assert carol.get("/api/news").json()["unseen"] == 0
     kinds = {i["kind"] for i in dave.get("/api/news").json()["items"]}
     assert "added" in kinds
+    # deleting my notifications hides them for me only
+    assert dave.get("/api/news").json()["items"]
+    dave.post("/api/news/clear", headers=H)
+    assert dave.get("/api/news").json() | {"seen_at": None} == {"unseen": 0, "items": [], "seen_at": None}
+    assert carol.get("/api/news").json()["items"]
     # erin sees nothing of a tag she has no access to
     assert erin.get("/api/news").json()["items"] == []
 

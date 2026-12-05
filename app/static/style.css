@@ -622,3 +622,11 @@ body.resizing { cursor: col-resize; user-select: none; }
   .side-splitter { display: none; }
 }
 .id-examples { margin: 6px 0 10px; }
+
+.news-foot { display: flex; justify-content: center; padding: 8px 12px; border-top: 1px solid var(--line); }
+.news-clear {
+  padding: 2px 4px; border: none; background: none; font: inherit; font-size: 13px; color: var(--danger); cursor: pointer;
+}
+.news-clear:hover, .news-clear:focus-visible { color: color-mix(in srgb, var(--danger) 70%, black); text-decoration: underline; }
+:root[data-theme="dark"] .news-clear:hover { color: color-mix(in srgb, var(--danger) 75%, white); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .news-clear:hover { color: color-mix(in srgb, var(--danger) 75%, white); } }

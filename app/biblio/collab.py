@@ -262,9 +262,11 @@ SELECT e.id, e.kind, e.detail, e.created_at, e.ref_id, r.citekey, r.title, u.use
 def news(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_conn)):
     """What the others did on the references I can see: newest first, with the number not seen yet."""
     since = (datetime.now(timezone.utc) - timedelta(days=NEWS_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    if user["news_cleared_at"]:
+        since = max(since, user["news_cleared_at"])
     seen = user["news_seen_at"] or "1970-01-01 00:00:00"
     visible = access.visible_refs_sql(user)
-    rows = conn.execute(NEWS_SQL.format(op=">=", visible=visible) + " LIMIT 60", {"uid": user["id"], "since": since}).fetchall()
+    rows = conn.execute(NEWS_SQL.format(op=">", visible=visible) + " LIMIT 60", {"uid": user["id"], "since": since}).fetchall()
     unseen = conn.execute(f"SELECT COUNT(*) AS n FROM ({NEWS_SQL.format(op='>', visible=visible)})",
                           {"uid": user["id"], "since": max(seen, since)}).fetchone()["n"]
     return {
@@ -283,6 +285,14 @@ def news_seen(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connectio
     conn.execute("UPDATE users SET news_seen_at = ? WHERE id = ?", (now_iso(), user["id"]))
     old = (datetime.now(timezone.utc) - timedelta(days=EVENTS_KEEP_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     conn.execute("DELETE FROM events WHERE created_at < ?", (old,))
+    return {"ok": True}
+
+
+@router.post("/api/news/clear")
+def news_clear(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_conn)):
+    """Delete my notifications (for me only): the ones until now are no longer shown."""
+    now = now_iso()
+    conn.execute("UPDATE users SET news_cleared_at = ?, news_seen_at = ? WHERE id = ?", (now, now, user["id"]))
     return {"ok": True}
 
 

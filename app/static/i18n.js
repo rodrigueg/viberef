@@ -128,7 +128,8 @@ const I18N = {
     note_private: 'Personal note', note_private_title: 'Visible only to you', note_badge: 'personal note', ctrl_enter: 'Enter to send · Shift+Enter for a new line',
     comment_delete_q: 'Delete this comment?', note_delete_q: 'Delete this note?',
     // news
-    news_title: 'News', news_scope: 'on the references you can see', news_empty: 'Nothing new.',
+    news_title: 'Notifications', news_scope: 'on the references you can see', news_empty: 'No notification.',
+    news_clear: 'Delete notifications', news_clear_q: 'Delete all your notifications? (only for you)',
     news_added: '{who} added', news_edited: '{who} edited', news_tags: '{who} changed the tags of', news_pdf: '{who} added a PDF to',
     news_comment: '{who} commented on',
     // export links
@@ -269,7 +270,8 @@ const I18N = {
     note_private: 'Note personnelle', note_private_title: 'Visible par vous seul', note_badge: 'note perso', ctrl_enter: 'Entrée pour envoyer · Maj+Entrée pour aller à la ligne',
     comment_delete_q: 'Supprimer ce commentaire ?', note_delete_q: 'Supprimer cette note ?',
     // nouveautés
-    news_title: 'Nouveautés', news_scope: 'sur les références que vous voyez', news_empty: 'Rien de nouveau.',
+    news_title: 'Notifications', news_scope: 'sur les références que vous voyez', news_empty: 'Aucune notification.',
+    news_clear: 'Supprimer les notifications', news_clear_q: 'Supprimer toutes vos notifications ? (pour vous seul)',
     news_added: '{who} a ajouté', news_edited: '{who} a modifié', news_tags: '{who} a changé les tags de', news_pdf: '{who} a ajouté un PDF à',
     news_comment: '{who} a commenté',
     // liens d'export

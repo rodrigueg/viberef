@@ -1480,7 +1480,16 @@ function renderNewsMenu() {
       el('span', { class: 'muted small', title: fullDate(it.created_at) }, timeAgo(it.created_at))),
     el('div', { class: 'news-ref' }, it.title || it.citekey),
     it.detail ? el('div', { class: 'news-detail' }, it.kind === 'comment' ? '« ' + it.detail + ' »' : it.detail) : null)))
-      : el('p', { class: 'muted small news-empty' }, t('news_empty')));
+      : el('p', { class: 'muted small news-empty' }, t('news_empty')),
+    items.length ? el('div', { class: 'news-foot' }, el('button', { type: 'button', class: 'news-clear', onclick: async () => {
+      if (!confirm(t('news_clear_q'))) return;
+      try {
+        await api('POST', '/api/news/clear');
+        news.data = { unseen: 0, items: [] };
+        renderNewsBadge();
+        renderNewsMenu();
+      } catch (e) { fail(e); }
+    } }, t('news_clear'))) : null);
 }
 
 async function refreshNews() {

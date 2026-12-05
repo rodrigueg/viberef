@@ -178,6 +178,9 @@ def migrate(conn: sqlite3.Connection) -> None:
         # last time the user opened the news: events after it are "new" (existing users start now)
         conn.execute("ALTER TABLE users ADD COLUMN news_seen_at TEXT")
         conn.execute("UPDATE users SET news_seen_at = datetime('now')")
+    if "news_cleared_at" not in columns:
+        # notifications before this date were deleted by the user
+        conn.execute("ALTER TABLE users ADD COLUMN news_cleared_at TEXT")
 
 
 @contextmanager
