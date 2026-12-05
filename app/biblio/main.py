@@ -674,6 +674,18 @@ def delete_ref(ref_id: int, user: sqlite3.Row = Depends(current_user), conn: sql
 
 # ========================================================================= PDF
 
+@app.get("/pdf/{name:path}")
+def get_pdf_by_key(name: str, download: bool = False, user: sqlite3.Row = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db.get_conn)):
+    """PDF by BibTeX key, for readable addresses: /pdf/Dupont2020.pdf (the .pdf suffix is optional)."""
+    candidates = [name] + ([name[:-4]] if name.lower().endswith(".pdf") else [])
+    for key in candidates:
+        row = conn.execute("SELECT id FROM refs WHERE citekey = ?", (key,)).fetchone()
+        if row is not None:
+            return get_pdf(row["id"], download, user, conn)
+    raise error(404, "ref_not_found")
+
+
 @app.get("/api/refs/{ref_id}/pdf")
 def get_pdf(ref_id: int, download: bool = False, user: sqlite3.Row = Depends(current_user),
             conn: sqlite3.Connection = Depends(db.get_conn)):

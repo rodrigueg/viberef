@@ -175,6 +175,11 @@ function refHref(citekey) {
   return '#/ref/' + encodeURIComponent(citekey);
 }
 
+/** Address of the PDF of a reference: /pdf/<BibTeX key>.pdf */
+function pdfHref(citekey, download) {
+  return '/pdf/' + encodeURIComponent(citekey) + '.pdf' + (download ? '?download=1' : '');
+}
+
 /** Same rule as the server (storage.safe_filename): key -> file name without odd characters */
 function safeFilename(citekey) {
   return citekey.replace(/[^\p{L}\p{N}_.+-]/gu, '_').replace(/^[._]+|[._]+$/g, '') || 'ref';
@@ -646,7 +651,7 @@ async function viewList() {
     },
     pdf: {
       th: () => el('th', { class: 'c-pdf' }, t('col_pdf')),
-      td: (r) => el('td', { class: 'c-pdf' }, r.has_pdf ? el('a', { href: `/api/refs/${r.id}/pdf`, target: '_blank', rel: 'noopener', class: 'pdf-badge', title: t('open_pdf') }, 'PDF') : ''),
+      td: (r) => el('td', { class: 'c-pdf' }, r.has_pdf ? el('a', { href: pdfHref(r.citekey), target: '_blank', rel: 'noopener', class: 'pdf-badge', title: t('open_pdf') }, 'PDF') : ''),
     },
     link: {
       th: () => el('th', { class: 'c-link' }, t('col_link')),
@@ -872,9 +877,9 @@ async function viewRef(citekey) {
     fill(pdfBox,
       el('h3', {}, t('pdf')),
       ref.has_pdf ? el('div', { class: 'pdf-actions' },
-        el('a', { class: 'btn btn-primary', href: `/api/refs/${ref.id}/pdf`, target: '_blank', rel: 'noopener' }, t('open')),
+        el('a', { class: 'btn btn-primary', href: pdfHref(ref.citekey), target: '_blank', rel: 'noopener' }, t('open')),
         el('button', { type: 'button', class: 'btn', onclick: () => renderPdf(!preview) }, preview ? t('hide_preview') : t('preview_here')),
-        el('a', { class: 'btn', href: `/api/refs/${ref.id}/pdf?download=1` }, t('download')),
+        el('a', { class: 'btn', href: pdfHref(ref.citekey, true) }, t('download')),
         ref.can_edit ? el('button', { type: 'button', class: 'btn btn-danger-ghost', onclick: async () => {
           if (!confirm(t('delete_pdf_q'))) return;
           try {
@@ -888,7 +893,7 @@ async function viewRef(citekey) {
         el('span', { class: 'muted small' }, [ref.pdf_name, fmtSize(ref.pdf_size)].filter(Boolean).join(' · ')))
         : el('p', { class: 'muted' }, t('no_pdf')),
       ref.can_edit ? [drop, file, progress] : null,
-      preview && ref.has_pdf ? el('iframe', { class: 'pdf-frame', src: `/api/refs/${ref.id}/pdf`, title: t('pdf_preview_title') }) : null);
+      preview && ref.has_pdf ? el('iframe', { class: 'pdf-frame', src: pdfHref(ref.citekey), title: t('pdf_preview_title') }) : null);
   }
 
   function renderBib(editing) {

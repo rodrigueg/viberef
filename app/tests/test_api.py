@@ -330,3 +330,19 @@ def test_get_by_key():
     assert admin.get("/api/refs/by-key/Nope").status_code == 404
     admin.post("/api/admin/users", json={"username": "zed", "password": "zed-secret1"}, headers=H)
     assert client("zed", "zed-secret1").get("/api/refs/by-key/Key%3AWith%2FSlash-2024").status_code == 404  # hidden
+
+
+def test_pdf_by_key():
+    admin = client("admin", "admin-password")
+    r = admin.post("/api/refs/import-text", json={"bibtex": "@misc{Pdf:Key/2024, title={P}}\n@misc{Plain2024, title={Q}}"}, headers=H).json()
+    ids = {c["citekey"]: c["id"] for c in r["created"]}
+    for key, rid in ids.items():
+        admin.put(f"/api/refs/{rid}/pdf", files={"file": ("x.pdf", PDF, "application/pdf")}, headers=H)
+    r = admin.get("/pdf/Plain2024.pdf")
+    assert r.status_code == 200 and r.content == PDF and r.headers["content-type"] == "application/pdf"
+    assert "inline" in r.headers["content-disposition"]
+    assert admin.get("/pdf/plain2024").content == PDF                       # suffix optional, case ignored
+    assert admin.get("/pdf/Pdf%3AKey%2F2024.pdf").content == PDF            # key with : and /
+    assert "attachment" in admin.get("/pdf/Plain2024.pdf?download=1").headers["content-disposition"]
+    assert admin.get("/pdf/Nope.pdf").status_code == 404
+    assert TestClient(app).get("/pdf/Plain2024.pdf").status_code == 401     # login required
