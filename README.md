@@ -2,6 +2,8 @@
 
 Self-hosted shared bibliography: BibTeX references, tags, PDFs, accounts, and access rights per tag. It runs as one small container (Python + SQLite) on a Raspberry Pi (arm64) or a PC (amd64). The interface is available in English and French, with a light, dark (VS Code "Dark Modern") or automatic theme.
 
+**Disclaimer**: this app was entirely developed using Anthropic Claude, hence the name **VibeRef**.
+
 ## Install
 
 ```bash
