@@ -261,15 +261,15 @@ label > input, label > select, label > textarea { margin-top: 4px; font-weight: 
 .suggest { margin-top: 10px; }
 
 /* ------------------------------------------------------------------ list */
-.list-head { display: flex; gap: 8px; margin-bottom: 14px; }
+.list-head { display: flex; gap: 8px; margin: 40px 0 44px; }
 .search { flex: 1; font-size: 15px; padding: 9px 12px; }
 .small-search { max-width: 260px; padding: 5px 10px; }
-.tagbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 10px; }
+.tagbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 38px; }
 .tagbar-label { font-weight: 600; font-size: 13px; color: var(--muted); margin-right: 8px; text-transform: uppercase; letter-spacing: .04em; }
 .seg { display: inline-flex; margin-left: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { border: none; background: var(--paper); padding: 2px 10px; font: inherit; font-size: 12.5px; cursor: pointer; color: var(--muted); }
 .seg button.active { background: var(--accent); color: var(--on-accent); }
-.list-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 10px; }
+.list-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 38px; }
 .list-toolbar .count { color: var(--muted); }
 .list-toolbar .count strong { color: var(--ink); }
 .spacer { flex: 1; }
@@ -278,7 +278,7 @@ label > input, label > select, label > textarea { margin-top: 4px; font-weight: 
 .selection-bar {
   position: sticky; top: 64px; z-index: 5;
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  margin: 0 0 10px; padding: 8px 12px;
+  margin: 0 0 28px; padding: 8px 12px;
   background: var(--accent-soft); border: 1px solid var(--accent-soft-line); border-radius: var(--radius);
   box-shadow: var(--shadow);
 }
