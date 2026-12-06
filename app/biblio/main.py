@@ -109,7 +109,7 @@ def bootstrap_admin(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE users SET role = 'admin', active = 1, password_hash = ? WHERE id = ?",
                      (security.hash_password(password), existing["id"]))
     else:
-        conn.execute("INSERT INTO users (username, full_name, password_hash, role) VALUES (?, 'Administrateur', ?, 'admin')",
+        conn.execute("INSERT INTO users (username, full_name, password_hash, role) VALUES (?, 'Administrator', ?, 'admin')",
                      (username, security.hash_password(password)))
     if generated:
         log.warning("=" * 70)

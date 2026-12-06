@@ -630,3 +630,23 @@ body.resizing { cursor: col-resize; user-select: none; }
 .news-clear:hover, .news-clear:focus-visible { color: color-mix(in srgb, var(--danger) 70%, black); text-decoration: underline; }
 :root[data-theme="dark"] .news-clear:hover { color: color-mix(in srgb, var(--danger) 75%, white); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) .news-clear:hover { color: color-mix(in srgb, var(--danger) 75%, white); } }
+
+/* account menu: [Name v] -> My account / My tags / Log out */
+.user-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 6px;
+  color: var(--ink-2); cursor: pointer; user-select: none; white-space: nowrap;
+}
+.user-btn:hover, .user-menu[open] > .user-btn { background: var(--bg); color: var(--ink); }
+.user-btn.active { color: var(--accent-ink); background: var(--accent-soft); }
+.user-btn .pref-chevron { color: var(--muted); transition: transform .15s; }
+.user-menu[open] > .user-btn .pref-chevron { transform: rotate(180deg); }
+.menu-list { min-width: 200px; padding: 6px; display: flex; flex-direction: column; }
+.menu-list > a, .menu-list > button {
+  display: block; width: 100%; padding: 7px 10px; border: none; border-radius: 6px; background: none;
+  font: inherit; font-size: 14px; text-align: left; color: var(--ink); text-decoration: none; cursor: pointer;
+}
+.menu-list > a:hover, .menu-list > button:hover { background: var(--hover); }
+.menu-list > a.active { color: var(--accent-ink); background: var(--accent-soft); }
+.menu-list > a[hidden] { display: none; }
+.menu-sep { height: 1px; background: var(--line); margin: 5px 2px; }
+.menu-list > .menu-danger { color: var(--danger); }

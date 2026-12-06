@@ -292,6 +292,7 @@ function applyStaticTexts() {
   document.querySelector('[data-nav="admin"]').textContent = t('nav_admin');
   document.querySelector('[data-nav="manage"]').textContent = t('nav_manage');
   $('#logout').textContent = t('logout');
+  $('#menu-account').textContent = t('my_account');
   renderPrefs();
 }
 
@@ -385,7 +386,12 @@ function route() {
   const hash = location.hash.replace(/^#/, '') || '/';
   const parts = hash.split('/').filter(Boolean);
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.remove('active'));
-  const nav = (name) => { const a = document.querySelector(`[data-nav="${name}"]`); if (a) a.classList.add('active'); };
+  const nav = (name) => {
+    const a = document.querySelector(`[data-nav="${name}"]`);
+    if (a) a.classList.add('active');
+    // pages of the account menu: highlight the account name
+    $('#user-menu > summary').classList.toggle('active', name === 'account' || name === 'manage');
+  };
   if (parts[0] === 'ref' && parts[1]) {
     nav('list');
     // everything after #/ref/ is the (URL-encoded) BibTeX key
@@ -401,7 +407,11 @@ function route() {
   return viewList();
 }
 
-window.addEventListener('hashchange', () => { if (news.node) news.node.open = false; route(); refreshNews(); });
+window.addEventListener('hashchange', () => {
+  document.querySelectorAll('details.dropdown[open]').forEach((d) => { d.open = false; });
+  route();
+  refreshNews();
+});
 // "Auto" language: follow a change of the system / browser language
 window.addEventListener('languagechange', () => { if (langChoice() === 'auto') setLang('auto'); });
 
@@ -429,11 +439,11 @@ function showApp() {
   renderPrefs();
   startNews();
   $('#nav-user').textContent = state.me.full_name || state.me.username;
-  $('#nav-user').title = t('my_account');
   route();
 }
 
 $('#logout').addEventListener('click', async () => {
+  $('#user-menu').open = false;
   try { await api('POST', '/api/logout'); } catch (e) { /* ignore */ }
   state.me = null;
   state.refs = null;
@@ -1479,7 +1489,7 @@ function renderNewsMenu() {
     el('div', { class: 'news-line' }, el('span', { class: 'news-who', style: `--h:${tagHue(it.actor || '?')}` }, newsText(it)),
       el('span', { class: 'muted small', title: fullDate(it.created_at) }, timeAgo(it.created_at))),
     el('div', { class: 'news-ref' }, it.title || it.citekey),
-    it.detail ? el('div', { class: 'news-detail' }, it.kind === 'comment' ? '« ' + it.detail + ' »' : it.detail) : null)))
+    it.detail ? el('div', { class: 'news-detail' }, it.kind === 'comment' ? t('quoted', { text: it.detail }) : it.detail) : null)))
       : el('p', { class: 'muted small news-empty' }, t('news_empty')),
     items.length ? el('div', { class: 'news-foot' }, el('button', { type: 'button', class: 'news-clear', onclick: async () => {
       if (!confirm(t('news_clear_q'))) return;

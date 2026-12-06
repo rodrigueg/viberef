@@ -24,13 +24,19 @@
     <nav>
       <a href="#/" data-nav="list"></a>
       <a href="#/add" data-nav="add"></a>
-      <a href="#/manage" data-nav="manage" id="nav-manage" hidden></a>
       <a href="#/admin" data-nav="admin" id="nav-admin" hidden></a>
     </nav>
     <div class="topbar-user">
       <span id="prefs-slot" class="prefs"></span>
-      <a href="#/account" data-nav="account" id="nav-user"></a>
-      <button type="button" class="btn btn-ghost btn-sm" id="logout"></button>
+      <details class="dropdown user-menu" id="user-menu">
+        <summary class="user-btn"><span id="nav-user"></span><span class="pref-chevron" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span></summary>
+        <div class="dropdown-menu menu-list">
+          <a href="#/account" data-nav="account" id="menu-account"></a>
+          <a href="#/manage" data-nav="manage" id="nav-manage" hidden></a>
+          <div class="menu-sep"></div>
+          <button type="button" id="logout" class="menu-danger"></button>
+        </div>
+      </details>
     </div>
   </header>
   <main id="view" class="view"></main>
